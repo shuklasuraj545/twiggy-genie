@@ -49,6 +49,78 @@ describe('cart rules', () => {
     await expect(
       addToCart(conn.db, user, { dish_id: peanutDish!.dishes.id }),
     ).rejects.toMatchObject({ code: 'ALLERGEN_BLOCKED' });
+
+    const [closedRest] = await conn.db
+      .select()
+      .from(restaurants)
+      .where(eq(restaurants.isOpen, false));
+    if (closedRest) {
+      const [closedDish] = await conn.db
+        .select()
+        .from(dishes)
+        .where(eq(dishes.restaurantId, closedRest.id));
+      await expect(
+        addToCart(conn.db, user, { dish_id: closedDish!.id }),
+      ).rejects.toMatchObject({ code: 'RESTAURANT_CLOSED' });
+    }
+  });
+
+  it('blocks allergen and diet violations on swap', async () => {
+    const user = await createTestUser(conn.db, {
+      city: 'Bengaluru',
+      diet: 'veg',
+      allergens: ['peanut'],
+    });
+
+    const openRests = await conn.db
+      .select()
+      .from(restaurants)
+      .where(eq(restaurants.isOpen, true));
+
+    let safeDish: typeof dishes.$inferSelect | null = null;
+    let nonvegSameCat: typeof dishes.$inferSelect | null = null;
+    let peanutSameCat: typeof dishes.$inferSelect | null = null;
+
+    for (const r of openRests) {
+      const rDishes = await conn.db.select().from(dishes).where(eq(dishes.restaurantId, r.id));
+      for (const s of rDishes) {
+        if (s.vegType === 'veg' && !s.allergens.includes('peanut')) {
+          const nv = rDishes.find((x) => x.category === s.category && x.vegType === 'nonveg');
+          const pn = rDishes.find(
+            (x) => x.category === s.category && x.vegType === 'veg' && x.allergens.includes('peanut'),
+          );
+          if (nv) {
+            safeDish = s;
+            nonvegSameCat = nv;
+            peanutSameCat = pn ?? null;
+            break;
+          }
+        }
+      }
+      if (safeDish) break;
+    }
+
+    expect(safeDish).not.toBeNull();
+    const added = await addToCart(conn.db, user, { dish_id: safeDish!.id });
+    const itemId = added.cart.items[0]!.cart_item_id;
+
+    await expect(
+      updateCartItem(conn.db, user, {
+        action: 'swap',
+        cart_item_id: itemId,
+        replacement_dish_id: nonvegSameCat!.id,
+      }),
+    ).rejects.toMatchObject({ code: 'DIET_BLOCKED' });
+
+    if (peanutSameCat) {
+      await expect(
+        updateCartItem(conn.db, user, {
+          action: 'swap',
+          cart_item_id: itemId,
+          replacement_dish_id: peanutSameCat.id,
+        }),
+      ).rejects.toMatchObject({ code: 'ALLERGEN_BLOCKED' });
+    }
   });
 
   it('enforces single-restaurant cart, validates new dish before replacing, and checks restaurant_id', async () => {

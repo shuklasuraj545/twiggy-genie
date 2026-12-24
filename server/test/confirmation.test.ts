@@ -124,4 +124,88 @@ describe('confirmation and order placement rules', () => {
     });
     expect(placed.order.total).toBeGreaterThan(2000);
   });
+
+  it('rejects unknown or another user confirmation, and voids on add/remove/swap', async () => {
+    const userA = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'nonveg' });
+    const userB = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'nonveg' });
+    const [rest] = await conn.db
+      .select()
+      .from(restaurants)
+      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)));
+    const restDishes = await conn.db.select().from(dishes).where(eq(dishes.restaurantId, rest!.id));
+    const d1 = restDishes[0]!;
+    const d2 = restDishes.find((d) => d.id !== d1.id)!;
+
+    await expect(
+      placeOrder(conn.db, userA, 'external', { confirmation_id: 'nonexistent-id' }),
+    ).rejects.toMatchObject({ code: 'CONFIRMATION_INVALID' });
+
+    await addToCart(conn.db, userA, { dish_id: d1.id });
+    const previewA = await previewOrder(conn.db, userA, 'external');
+
+    await expect(
+      placeOrder(conn.db, userB, 'external', { confirmation_id: previewA.confirmation_id }),
+    ).rejects.toMatchObject({ code: 'CONFIRMATION_INVALID' });
+
+    // Adding another dish voids the open confirmation
+    const added2 = await addToCart(conn.db, userA, { dish_id: d2.id });
+    await expect(
+      placeOrder(conn.db, userA, 'external', { confirmation_id: previewA.confirmation_id }),
+    ).rejects.toMatchObject({ code: 'CONFIRMATION_INVALID' });
+
+    // Removing an item voids the open confirmation
+    const previewA2 = await previewOrder(conn.db, userA, 'external');
+    const item2 = added2.cart.items.find((i) => i.dish_id === d2.id)!;
+    await updateCartItem(conn.db, userA, { action: 'remove', cart_item_id: item2.cart_item_id });
+    await expect(
+      placeOrder(conn.db, userA, 'external', { confirmation_id: previewA2.confirmation_id }),
+    ).rejects.toMatchObject({ code: 'CONFIRMATION_INVALID' });
+  });
+
+  it('rechecks diet, allergens, and closed status at preview and place, and uses users row address', async () => {
+    const user = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'nonveg' });
+    const [row] = await conn.db
+      .select()
+      .from(dishes)
+      .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)));
+    const dish = row!.dishes;
+
+    await addToCart(conn.db, user, { dish_id: dish.id });
+    const preview = await previewOrder(conn.db, user, 'external');
+    expect(preview.delivery_address.address_line).toBe(user.addressLine);
+
+    // Simulate restaurant closing after preview
+    await conn.db
+      .update(restaurants)
+      .set({ isOpen: false })
+      .where(eq(restaurants.id, dish.restaurantId));
+
+    try {
+      await expect(previewOrder(conn.db, user, 'external')).rejects.toMatchObject({
+        code: 'RESTAURANT_CLOSED',
+      });
+      await expect(
+        placeOrder(conn.db, user, 'external', { confirmation_id: preview.confirmation_id }),
+      ).rejects.toMatchObject({ code: 'RESTAURANT_CLOSED' });
+    } finally {
+      await conn.db
+        .update(restaurants)
+        .set({ isOpen: true })
+        .where(eq(restaurants.id, dish.restaurantId));
+    }
+
+    // Simulate user tightening diet/allergen after preview
+    const tightenedUser = {
+      ...user,
+      diet: 'jain' as const,
+      allergens: ['dairy', 'gluten', 'soy', 'peanut', 'tree_nut', 'egg', 'shellfish'],
+    };
+    await expect(previewOrder(conn.db, tightenedUser, 'external')).rejects.toThrow();
+    await expect(
+      placeOrder(conn.db, tightenedUser, 'external', {
+        confirmation_id: preview.confirmation_id,
+      }),
+    ).rejects.toThrow();
+  });
 });

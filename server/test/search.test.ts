@@ -61,6 +61,13 @@ describe('search and menu', () => {
         expect(d.is_light).toBe(true);
       }
     }
+
+    const etaRes = await searchRestaurants(conn.db, user, { max_eta_minutes: 30, limit: 20 });
+    for (const r of etaRes.restaurants) {
+      for (const d of r.matching_dishes) {
+        expect(d.eta_minutes).toBeLessThanOrEqual(30);
+      }
+    }
   });
 
   it('allows get_menu on R001 for a user in any city and hides unsafe dishes by default', async () => {

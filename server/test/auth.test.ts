@@ -31,29 +31,90 @@ describe('auth, isolation, and HTTP API', () => {
     await conn.close();
   });
 
-  it('enforces cross-user isolation on orders and cart', async () => {
-    const userA = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'nonveg' });
+  it('enforces cross-user isolation on orders, cart, and REST allergen/diet guardrails', async () => {
+    const userA = await createTestUser(conn.db, {
+      city: 'Bengaluru',
+      diet: 'veg',
+      allergens: ['peanut'],
+    });
     const userB = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'nonveg' });
 
-    const [row] = await conn.db
+    const { token: tokenA } = await createApiToken(conn.db, userA.id, 'external', 3600);
+    const { token: tokenB } = await createApiToken(conn.db, userB.id, 'external', 3600);
+
+    // REST path blocks nonveg dish for veg userA
+    const [nonvegRow] = await conn.db
       .select()
       .from(dishes)
       .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
-      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)));
+      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)))
+      .then((rows) => rows.filter((r) => r.dishes.vegType === 'nonveg'));
 
-    await addToCart(conn.db, userA, { dish_id: row!.dishes.id });
+    const blockedAdd = await fetch(`${baseUrl}/api/cart/items`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${tokenA}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ dish_id: nonvegRow!.dishes.id }),
+    });
+    expect(blockedAdd.status).toBe(422);
+
+    const [vegRow] = await conn.db
+      .select()
+      .from(dishes)
+      .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)))
+      .then((rows) =>
+        rows.filter((r) => r.dishes.vegType === 'veg' && !r.dishes.allergens.includes('peanut')),
+      );
+
+    const added = await addToCart(conn.db, userA, { dish_id: vegRow!.dishes.id });
+    const itemId = added.cart.items[0]!.cart_item_id;
+
+    // User B cannot mutate User A's cart item
+    const crossCartPatch = await fetch(`${baseUrl}/api/cart/items/${itemId}`, {
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${tokenB}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'remove' }),
+    });
+    expect(crossCartPatch.status).toBe(404);
+
+    // User B's cart is empty
+    const cartB = await fetch(`${baseUrl}/api/cart`, {
+      headers: { authorization: `Bearer ${tokenB}` },
+    });
+    const cartBJson = (await cartB.json()) as { cart: { items: unknown[] } };
+    expect(cartBJson.cart.items).toHaveLength(0);
+
     const preview = await previewOrder(conn.db, userA, 'external');
     const placed = await placeOrder(conn.db, userA, 'external', {
       confirmation_id: preview.confirmation_id,
     });
 
-    const { token: tokenB } = await createApiToken(conn.db, userB.id, 'external', 3600);
+    // User B cannot read or cancel User A's order
     const res = await fetch(`${baseUrl}/api/orders/${placed.order.order_id}`, {
       headers: { authorization: `Bearer ${tokenB}` },
     });
     expect(res.status).toBe(404);
     const body = (await res.json()) as { error: { code: string } };
     expect(body.error.code).toBe('NOT_FOUND');
+
+    const cancelCross = await fetch(`${baseUrl}/api/orders/${placed.order.order_id}/cancel`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tokenB}` },
+    });
+    expect(cancelCross.status).toBe(404);
+
+    // User B's order list is empty
+    const listB = await fetch(`${baseUrl}/api/orders`, {
+      headers: { authorization: `Bearer ${tokenB}` },
+    });
+    const listBJson = (await listB.json()) as { orders: unknown[] };
+    expect(listBJson.orders).toHaveLength(0);
   });
 
   it('rejects expired bearer tokens with 401', async () => {
