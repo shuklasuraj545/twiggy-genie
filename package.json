@@ -7,6 +7,8 @@
   ],
   "scripts": {
     "setup": "npm install && npm run db:migrate && npm run db:seed",
+    "dev": "npm --workspace=server run dev",
+    "start": "npm --workspace=server run start",
     "typecheck": "npm --workspace=server run typecheck",
     "test": "npm --workspace=server run test",
     "db:generate": "npm --workspace=server run db:generate",
