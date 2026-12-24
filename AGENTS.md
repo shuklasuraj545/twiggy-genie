@@ -117,6 +117,13 @@ says otherwise), log them in section 17, and write no app code.
 - Deviations logged in section 17
 - Known issues, stated honestly
 - What I should check by hand
+
+## Problem statement
+PROBLEM.md is the original hackathon brief. Use it to check
+coverage. ARCHITECTURE.md and the spec corrections still decide
+how to build. If they miss or contradict a requirement in
+PROBLEM.md, stop and tell me.
+
 ## Ask first
 - Ask before destructive database or git actions, and before
   anything that costs money.
@@ -124,7 +131,7 @@ says otherwise), log them in section 17, and write no app code.
   the change in section 17.
 
 ## Progress (update after each gate)
-- [ ] Gate 1: Database
+- [x] Gate 1: Database
 - [ ] Gate 2: Guardrails and commerce
 - [ ] Gate 3: MCP and first deploy
 - [ ] Gate 4: Genie
