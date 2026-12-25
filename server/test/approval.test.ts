@@ -80,10 +80,22 @@ describe('approval matching and pending confirmation flow', () => {
       conversation_id: conv!.id,
     });
 
-    const unclear = await handlePendingApproval(conn.db, user, conv!.id, 'hmm');
+    const unclear = await handlePendingApproval(
+      conn.db,
+      user,
+      conv!.id,
+      'hmm',
+      preview.confirmation_id,
+    );
     expect(unclear.kind).toBe('unclear');
 
-    const maybe = await handlePendingApproval(conn.db, user, conv!.id, 'maybe');
+    const maybe = await handlePendingApproval(
+      conn.db,
+      user,
+      conv!.id,
+      'maybe',
+      preview.confirmation_id,
+    );
     expect(maybe.kind).toBe('unclear');
 
     // Non-yes/no requests must pass through to the model and never count as approval
@@ -92,6 +104,7 @@ describe('approval matching and pending confirmation flow', () => {
       user,
       conv!.id,
       'any other option',
+      preview.confirmation_id,
     );
     expect(otherOption.kind).toBe('none');
 
@@ -100,17 +113,52 @@ describe('approval matching and pending confirmation flow', () => {
       user,
       conv!.id,
       'swap it for something less spicy',
+      preview.confirmation_id,
     );
     expect(swapReq.kind).toBe('none');
 
-    const first = await handlePendingApproval(conn.db, user, conv!.id, 'ok');
+    const first = await handlePendingApproval(
+      conn.db,
+      user,
+      conv!.id,
+      'ok',
+      preview.confirmation_id,
+    );
     expect(first.kind).toBe('needs_second_approval');
 
-    const second = await handlePendingApproval(conn.db, user, conv!.id, 'theek hai');
+    const second = await handlePendingApproval(
+      conn.db,
+      user,
+      conv!.id,
+      'theek hai',
+      preview.confirmation_id,
+    );
     expect(second).toEqual({
       kind: 'approved',
       confirmationId: preview.confirmation_id,
       confirmHighValue: true,
     });
+  });
+
+  it('never approves an order on "yes" after a swap question (awaiting_confirmation_id cleared)', async () => {
+    const user = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'veg', budget: 500 });
+    const [row] = await conn.db
+      .select()
+      .from(dishes)
+      .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)))
+      .then((rows) => rows.filter((r) => r.dishes.vegType === 'veg'));
+
+    const [conv] = await conn.db
+      .insert(conversations)
+      .values({ userId: user.id, constraints: {} })
+      .returning();
+
+    await addToCart(conn.db, user, { dish_id: row!.dishes.id, quantity: 1 });
+    await previewOrder(conn.db, user, 'genie', { conversation_id: conv!.id });
+
+    // Genie asked a swap question instead of confirmation, so awaitingConfirmationId is undefined.
+    const outcome = await handlePendingApproval(conn.db, user, conv!.id, 'yes', undefined);
+    expect(outcome.kind).toBe('none');
   });
 });

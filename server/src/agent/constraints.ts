@@ -205,6 +205,13 @@ export function mergeConversationConstraints(
     ...(require_diet ? { require_diet } : {}),
     ...(max_total !== undefined ? { max_total } : {}),
     ...(max_eta_minutes !== undefined ? { max_eta_minutes } : {}),
+    ...(existing.awaiting_confirmation_id
+      ? { awaiting_confirmation_id: existing.awaiting_confirmation_id }
+      : {}),
+    ...(existing.pending_swap ? { pending_swap: existing.pending_swap } : {}),
+    ...(existing.pending_quantity !== undefined
+      ? { pending_quantity: existing.pending_quantity }
+      : {}),
   };
 
   return { next, limitChanged };

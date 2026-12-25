@@ -506,6 +506,7 @@ For a local `http://` URL add `"--allow-http"` to args.
 | 2026-12-25 | 6 | Specific over-budget warning message in `preview_order` | Clearer user confirmation |
 | 2026-12-25 | 15 | `render.yaml` must set `plan: free` | Free tier deployment |
 | 2026-12-25 | 9 | Less-spicy swap checks same main ingredient first; if none, offers best milder dish in same restaurant & category and asks before changing cart | Avoid false "none exists" or silent ingredient switches |
+| 2026-12-25 | 9 | Approval requires immediately previous assistant message to be that preview's confirmation request; swap offers stored server-side; "make it two" on empty cart carries quantity once; ingredient-only queries list up to 3 options | Prevent unsafe order placement on swap confirmation and improve multi-turn UX |
 
 ## Appendix: `EVAL_NOTES.md` template
 

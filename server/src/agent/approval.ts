@@ -67,6 +67,7 @@ export async function handlePendingApproval(
   user: UserContext,
   conversationId: string,
   userMessage: string,
+  awaitingConfirmationId?: string,
 ): Promise<PendingApprovalOutcome> {
   const now = new Date();
   const [pending] = await db
@@ -84,6 +85,16 @@ export async function handlePendingApproval(
     .limit(1);
 
   if (!pending) {
+    return { kind: 'none' };
+  }
+
+  // Rule: "yes" places an order ONLY if the immediately previous assistant message
+  // was the confirmation request for this exact pending preview.
+  if (!awaitingConfirmationId || pending.id !== awaitingConfirmationId) {
+    await db
+      .update(confirmations)
+      .set({ status: 'VOID' })
+      .where(eq(confirmations.id, pending.id));
     return { kind: 'none' };
   }
 

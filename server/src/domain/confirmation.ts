@@ -9,11 +9,21 @@ import { DomainError } from './errors.js';
 import { computeEtaMinutes, computeTravelMinutes, isRestaurantOpen } from './eta.js';
 import type { UserContext } from './search.js';
 
+export interface PendingSwapOffer {
+  cart_item_id: string;
+  replacement_dish_id: string;
+  replacement_name: string;
+  require_lower_spice: boolean;
+}
+
 export interface StoredConstraints {
   exclude_allergens?: string[];
   require_diet?: Diet;
   max_total?: number;
   max_eta_minutes?: number;
+  awaiting_confirmation_id?: string;
+  pending_swap?: PendingSwapOffer;
+  pending_quantity?: number;
 }
 
 export function computeCartHash(params: {

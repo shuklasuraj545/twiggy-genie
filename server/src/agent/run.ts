@@ -15,12 +15,12 @@ import { createApiToken, revokeToken } from '../auth/tokens.js';
 import { config } from '../config.js';
 import type { Database } from '../db/client.js';
 import { confirmations, conversations, messages } from '../db/schema.js';
-import { loadActiveCart } from '../domain/cart.js';
+import { loadActiveCart, voidOpenConfirmations } from '../domain/cart.js';
 import type { StoredConstraints } from '../domain/confirmation.js';
 import { mergeDietAndAllergens, stricterDiet } from '../domain/diet.js';
 import { extractMainIngredient, findMilderSwapOptions } from '../domain/menu.js';
 import type { UserContext } from '../domain/search.js';
-import { handlePendingApproval } from './approval.js';
+import { handlePendingApproval, isApprovalMessage, isRejectionMessage } from './approval.js';
 import {
   clearPriceAndEtaAfterOrder,
   extractConstraints,
@@ -263,8 +263,160 @@ export async function runGenieChat(params: {
       return;
     }
 
-    // 5. Pending approval check
-    const approval = await handlePendingApproval(db, user, convId, userMessage);
+    // 5. Pending swap offer check (takes precedence over order confirmation!)
+    if (storedConstraints.pending_swap) {
+      const pendingSwap = storedConstraints.pending_swap;
+      if (isApprovalMessage(userMessage)) {
+        const swapTool = rawTools['update_cart_item'];
+        const previewTool = rawTools['preview_order'];
+        if (!swapTool?.execute || !previewTool?.execute) {
+          throw new Error('Required MCP tools unavailable');
+        }
+        const swapCallId = crypto.randomUUID();
+        const swapInput = {
+          action: 'swap',
+          cart_item_id: pendingSwap.cart_item_id,
+          replacement_dish_id: pendingSwap.replacement_dish_id,
+          require_lower_spice: pendingSwap.require_lower_spice,
+        };
+        const swapResult = await swapTool.execute(swapInput, {
+          toolCallId: swapCallId,
+          messages: [],
+          abortSignal: abortController.signal,
+          context: undefined,
+        });
+
+        const previewCallId = crypto.randomUUID();
+        const previewResult = await previewTool.execute(
+          {},
+          {
+            toolCallId: previewCallId,
+            messages: [],
+            abortSignal: abortController.signal,
+            context: undefined,
+          },
+        );
+
+        const prevObj = previewResult as {
+          isError?: boolean;
+          structuredContent?: {
+            confirmation_id?: string;
+            total?: number;
+            cart?: {
+              restaurant?: { name: string } | null;
+              items?: Array<{ name: string; quantity: number; line_total: number }>;
+              eta_minutes?: number | null;
+            };
+            delivery_address?: { address_line: string };
+          };
+          content?: Array<{ text?: string }>;
+        };
+
+        const nextConstraints: StoredConstraints = {
+          ...storedConstraints,
+          pending_swap: undefined,
+          awaiting_confirmation_id: prevObj.structuredContent?.confirmation_id,
+        };
+        await db
+          .update(conversations)
+          .set({ constraints: nextConstraints })
+          .where(eq(conversations.id, convId));
+
+        if (prevObj.structuredContent?.confirmation_id) {
+          await db
+            .update(confirmations)
+            .set({ conversationId: convId })
+            .where(eq(confirmations.id, prevObj.structuredContent.confirmation_id));
+        }
+
+        const sc = prevObj.structuredContent;
+        const reply = prevObj.isError
+          ? `Swapped to **${pendingSwap.replacement_name}**, but could not preview the order: ${prevObj.content?.[0]?.text ?? 'Please check your cart.'}`
+          : `Swapped to **${pendingSwap.replacement_name}**. Here is your updated order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:\n\n- **Items:** ${(sc?.cart?.items ?? []).map((i) => `${i.name} x${i.quantity} (Rs ${i.line_total})`).join(', ')}\n- **Total:** Rs ${sc?.total ?? ''}\n- **ETA:** ${sc?.cart?.eta_minutes ?? ''} minutes\n- **Delivery Address:** ${sc?.delivery_address?.address_line ?? user.addressLine}\n\nPlease reply **"yes"** to place the order.`;
+
+        await db.insert(messages).values({
+          conversationId: convId,
+          role: 'assistant',
+          parts: { role: 'assistant', content: reply },
+        });
+        const stream = createUIMessageStream({
+          execute: ({ writer }) => {
+            writer.write({
+              type: 'tool-input-available',
+              toolCallId: swapCallId,
+              toolName: 'update_cart_item',
+              input: swapInput,
+            });
+            writer.write({ type: 'tool-output-available', toolCallId: swapCallId, output: swapResult });
+            writer.write({
+              type: 'tool-input-available',
+              toolCallId: previewCallId,
+              toolName: 'preview_order',
+              input: {},
+            });
+            writer.write({
+              type: 'tool-output-available',
+              toolCallId: previewCallId,
+              output: previewResult,
+            });
+            writeFixedText(writer, reply);
+          },
+        });
+        await pipeUIMessageStreamToResponse({
+          response: res,
+          stream,
+          headers: { 'x-conversation-id': convId },
+        });
+        await cleanup();
+        return;
+      }
+
+      if (isRejectionMessage(userMessage)) {
+        const nextConstraints: StoredConstraints = {
+          ...storedConstraints,
+          pending_swap: undefined,
+          awaiting_confirmation_id: undefined,
+        };
+        await db
+          .update(conversations)
+          .set({ constraints: nextConstraints })
+          .where(eq(conversations.id, convId));
+        const reply = 'Okay, I kept your current item. Let me know what you would like to do next.';
+        await db.insert(messages).values({
+          conversationId: convId,
+          role: 'assistant',
+          parts: { role: 'assistant', content: reply },
+        });
+        const stream = createUIMessageStream({
+          execute: ({ writer }) => {
+            writeFixedText(writer, reply);
+          },
+        });
+        await pipeUIMessageStreamToResponse({
+          response: res,
+          stream,
+          headers: { 'x-conversation-id': convId },
+        });
+        await cleanup();
+        return;
+      }
+
+      // User sent a different request; clear stale swap offer
+      storedConstraints = { ...storedConstraints, pending_swap: undefined };
+      await db
+        .update(conversations)
+        .set({ constraints: storedConstraints })
+        .where(eq(conversations.id, convId));
+    }
+
+    // 6. Pending order approval check (only valid if awaiting_confirmation_id matches!)
+    const approval = await handlePendingApproval(
+      db,
+      user,
+      convId,
+      userMessage,
+      storedConstraints.awaiting_confirmation_id,
+    );
     if (approval.kind === 'needs_second_approval' || approval.kind === 'rejected' || approval.kind === 'unclear') {
       await db.insert(messages).values({
         conversationId: convId,
@@ -339,12 +491,44 @@ export async function runGenieChat(params: {
       return;
     }
 
-    // 6. Deterministic less-spicy swap handling when cart has 1 item
+    // 7. "make it two" on empty cart -> store pending_quantity=2 for next dish only
+    const cart = await loadActiveCart(db, user);
+    if (/^\s*make\s+it\s+(?:two|2)\s*[.!?]*$/i.test(userMessage) && cart.items.length === 0) {
+      await voidOpenConfirmations(db, user.id);
+      storedConstraints = {
+        ...storedConstraints,
+        pending_quantity: 2,
+        awaiting_confirmation_id: undefined,
+        pending_swap: undefined,
+      };
+      await db
+        .update(conversations)
+        .set({ constraints: storedConstraints })
+        .where(eq(conversations.id, convId));
+      const reply = 'Your cart is currently empty. What would you like to order? (I will remember quantity 2 for your next dish.)';
+      await db.insert(messages).values({
+        conversationId: convId,
+        role: 'assistant',
+        parts: { role: 'assistant', content: reply },
+      });
+      const stream = createUIMessageStream({
+        execute: ({ writer }) => {
+          writeFixedText(writer, reply);
+        },
+      });
+      await pipeUIMessageStreamToResponse({
+        response: res,
+        stream,
+        headers: { 'x-conversation-id': convId },
+      });
+      await cleanup();
+      return;
+    }
+
+    // 8. Deterministic less-spicy swap handling when cart has 1 item
     const wantsLessSpicySwap =
       /\b(?:less\s+spicy|milder|lower\s+spice|kam\s+teekha|kam\s+spicy)\b/i.test(userMessage) &&
       /\b(?:swap|change|replace|switch|instead|something)\b/i.test(userMessage);
-
-    const cart = await loadActiveCart(db, user);
 
     if (wantsLessSpicySwap && cart.items.length === 1) {
       const targetItem = cart.items[0]!;
@@ -360,6 +544,13 @@ export async function runGenieChat(params: {
       const options = await findMilderSwapOptions(db, swapUser, targetItem.dish_id);
 
       if (options.current.spice_level === 0) {
+        await voidOpenConfirmations(db, user.id);
+        await db
+          .update(conversations)
+          .set({
+            constraints: { ...storedConstraints, awaiting_confirmation_id: undefined, pending_swap: undefined },
+          })
+          .where(eq(conversations.id, convId));
         const reply = `**${options.current.name}** is already at spice level 0, which is the mildest available.`;
         await db.insert(messages).values({
           conversationId: convId,
@@ -400,6 +591,12 @@ export async function runGenieChat(params: {
           context: undefined,
         });
         const reply = `Swapped **${options.current.name}** (spice ${options.current.spice_level}) for **${best.name}** (spice ${best.spice_level}, Rs ${best.price}). Would you like me to preview the updated order?`;
+        await db
+          .update(conversations)
+          .set({
+            constraints: { ...storedConstraints, awaiting_confirmation_id: undefined, pending_swap: undefined },
+          })
+          .where(eq(conversations.id, convId));
         await db.insert(messages).values({
           conversationId: convId,
           role: 'assistant',
@@ -430,6 +627,23 @@ export async function runGenieChat(params: {
         const best = options.fallbackSameCategory[0]!;
         const ing = extractMainIngredient(options.current.name);
         const ingNote = ing ? `milder ${ing} dish` : 'milder dish with the same main ingredient';
+        // Void any open preview confirmation and store the pending swap offer on the server
+        await voidOpenConfirmations(db, user.id);
+        await db
+          .update(conversations)
+          .set({
+            constraints: {
+              ...storedConstraints,
+              awaiting_confirmation_id: undefined,
+              pending_swap: {
+                cart_item_id: targetItem.cart_item_id,
+                replacement_dish_id: best.dish_id,
+                replacement_name: best.name,
+                require_lower_spice: true,
+              },
+            },
+          })
+          .where(eq(conversations.id, convId));
         const reply = `There is no ${ingNote} in ${options.current.category} at **${cart.restaurant?.name ?? 'this restaurant'}**. The best milder option in the same category is **${best.name}** (spice level ${best.spice_level}, Rs ${best.price}). Would you like me to swap your cart to **${best.name}**?`;
         await db.insert(messages).values({
           conversationId: convId,
@@ -482,6 +696,7 @@ export async function runGenieChat(params: {
     // Domain already blocks genie place_order with AWAITING_APPROVAL!
 
     // Tag new confirmations created in this conversation with conversationId
+    let latestPreviewConfId: string | undefined;
     const origPreview = tools['preview_order'];
     if (origPreview?.execute) {
       const origExec = origPreview.execute;
@@ -492,6 +707,7 @@ export async function runGenieChat(params: {
           const confId = (out as { structuredContent?: { confirmation_id?: string } })
             ?.structuredContent?.confirmation_id;
           if (confId) {
+            latestPreviewConfId = confId;
             await db
               .update(confirmations)
               .set({ conversationId: convId })
@@ -532,6 +748,20 @@ export async function runGenieChat(params: {
               parts: msg,
             });
           }
+          // If this turn did NOT produce a new preview_order, void any open confirmation
+          // so "yes" on the next turn can never place an old preview after another question.
+          if (!latestPreviewConfId) {
+            await voidOpenConfirmations(db, user.id);
+          }
+          const updatedConstraints: StoredConstraints = {
+            ...storedConstraints,
+            awaiting_confirmation_id: latestPreviewConfId,
+            pending_quantity: undefined,
+          };
+          await db
+            .update(conversations)
+            .set({ constraints: updatedConstraints })
+            .where(eq(conversations.id, convId!));
         },
       });
     };

@@ -124,8 +124,12 @@ describe('constraint extraction and merging', () => {
     expect(step3.next.exclude_allergens).toEqual(['peanut']);
     expect(step3.next.require_diet).toBe('veg');
 
-    // Reset after order keeps allergies and diet, clears price and ETA
-    const afterOrder = clearPriceAndEtaAfterOrder(step2.next);
+    // Reset after order keeps allergies and diet, clears price, ETA, and transient turn state
+    const afterOrder = clearPriceAndEtaAfterOrder({
+      ...step2.next,
+      pending_quantity: 2,
+      awaiting_confirmation_id: 'conf-123',
+    });
     expect(afterOrder).toEqual({
       exclude_allergens: ['peanut'],
       require_diet: 'veg',
