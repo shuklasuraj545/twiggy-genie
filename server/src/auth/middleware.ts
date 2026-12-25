@@ -14,7 +14,7 @@ export interface AuthContext {
 declare global {
   namespace Express {
     interface Request {
-      auth?: AuthContext;
+      authContext?: AuthContext;
     }
   }
 }
@@ -63,7 +63,7 @@ export function createAuthMiddleware(db: Database, mode: 'cookie' | 'any') {
         next(new DomainError('UNAUTHORIZED', 'Invalid or expired bearer token.'));
         return;
       }
-      req.auth = {
+      req.authContext = {
         user: found.user,
         channel: found.channel,
         via: 'bearer',
@@ -87,7 +87,7 @@ export function createAuthMiddleware(db: Database, mode: 'cookie' | 'any') {
       return;
     }
 
-    req.auth = {
+    req.authContext = {
       user,
       channel: 'external',
       via: 'cookie',

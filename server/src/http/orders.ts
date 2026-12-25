@@ -31,7 +31,7 @@ export function createOrdersRouter(db: Database, simulator: OrderSimulator): Rou
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    const user = req.auth!.user;
+    const user = req.authContext!.user;
     const current = await listOrders(db, user);
     res.write(`event: snapshot\ndata: ${JSON.stringify(current)}\n\n`);
 
@@ -51,35 +51,35 @@ export function createOrdersRouter(db: Database, simulator: OrderSimulator): Rou
 
   router.post('/orders/preview', requireAny, async (req, res) => {
     const body = previewSchema.parse(req.body ?? {});
-    const result = await previewOrder(db, req.auth!.user, req.auth!.channel, body);
+    const result = await previewOrder(db, req.authContext!.user, req.authContext!.channel, body);
     res.json(result);
   });
 
   router.post('/orders', requireAny, async (req, res) => {
     const body = placeSchema.parse(req.body);
-    const result = await placeOrder(db, req.auth!.user, req.auth!.channel, body, () => {
+    const result = await placeOrder(db, req.authContext!.user, req.authContext!.channel, body, () => {
       void simulator.reschedule();
     });
     res.status(201).json(result);
   });
 
   router.get('/orders', requireAny, async (req, res) => {
-    const result = await listOrders(db, req.auth!.user);
+    const result = await listOrders(db, req.authContext!.user);
     res.json(result);
   });
 
   router.get('/orders/:id', requireAny, async (req, res) => {
-    const result = await getOrder(db, req.auth!.user, String(req.params.id));
+    const result = await getOrder(db, req.authContext!.user, String(req.params.id));
     res.json(result);
   });
 
   router.post('/orders/:id/cancel', requireAny, async (req, res) => {
-    const result = await cancelOrder(db, req.auth!.user, String(req.params.id));
+    const result = await cancelOrder(db, req.authContext!.user, String(req.params.id));
     res.json(result);
   });
 
   router.post('/confirmations/:id/approve', requireCookie, async (req, res) => {
-    const result = await approveConfirmation(db, req.auth!.user, String(req.params.id));
+    const result = await approveConfirmation(db, req.authContext!.user, String(req.params.id));
     res.json(result);
   });
 

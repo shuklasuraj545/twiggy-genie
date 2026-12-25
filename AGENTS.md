@@ -133,7 +133,7 @@ PROBLEM.md, stop and tell me.
 ## Progress (update after each gate)
 - [x] Gate 1: Database
 - [x] Gate 2: Guardrails and commerce
-- [ ] Gate 3: MCP and first deploy
+- [x] Gate 3: MCP and first deploy
 - [ ] Gate 4: Genie
 - [ ] Gate 5: Evals
 - [ ] Gate 6: Polish, bonuses, release

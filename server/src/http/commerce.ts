@@ -70,30 +70,30 @@ export function createCommerceRouter(db: Database): Router {
 
   router.get('/restaurants', async (req, res) => {
     const filters = searchQuerySchema.parse(req.query);
-    const result = await searchRestaurants(db, req.auth!.user, filters);
+    const result = await searchRestaurants(db, req.authContext!.user, filters);
     res.json(result);
   });
 
   router.get('/restaurants/:id/menu', async (req, res) => {
     const filters = menuQuerySchema.parse(req.query);
-    const result = await getMenu(db, req.auth!.user, String(req.params.id), filters);
+    const result = await getMenu(db, req.authContext!.user, String(req.params.id), filters);
     res.json(result);
   });
 
   router.get('/cart', async (req, res) => {
-    const cart = await loadActiveCart(db, req.auth!.user);
+    const cart = await loadActiveCart(db, req.authContext!.user);
     res.json({ cart });
   });
 
   router.post('/cart/items', async (req, res) => {
     const body = addCartItemSchema.parse(req.body);
-    const result = await addToCart(db, req.auth!.user, body);
+    const result = await addToCart(db, req.authContext!.user, body);
     res.status(201).json(result);
   });
 
   router.patch('/cart/items/:id', async (req, res) => {
     const body = updateCartItemSchema.parse(req.body);
-    const result = await updateCartItem(db, req.auth!.user, {
+    const result = await updateCartItem(db, req.authContext!.user, {
       ...body,
       cart_item_id: String(req.params.id),
     });

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { ZodError } from 'zod';
@@ -9,6 +12,9 @@ import { createCommerceRouter } from './http/commerce.js';
 import { createEvalRouter } from './http/eval.js';
 import { createOrdersRouter } from './http/orders.js';
 import { createProfileRouter } from './http/profile.js';
+import { createMcpExpressMiddleware } from './mcp/handler.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export function createApp(db: Database, simulator: OrderSimulator = new OrderSimulator(db)) {
   const app = express();
@@ -27,6 +33,21 @@ export function createApp(db: Database, simulator: OrderSimulator = new OrderSim
   app.use('/api/eval', createEvalRouter(db));
   app.use('/api', createCommerceRouter(db));
   app.use('/api', createOrdersRouter(db, simulator));
+
+  const { authMiddleware, mcpHandler } = createMcpExpressMiddleware(db, simulator);
+  app.all('/mcp', authMiddleware, mcpHandler);
+
+  const webDistDir = path.resolve(__dirname, '../../web/dist');
+  if (fs.existsSync(webDistDir)) {
+    app.use(express.static(webDistDir));
+    app.get('/{*splat}', (req, res, next) => {
+      if (req.path.startsWith('/api') || req.path.startsWith('/mcp')) {
+        next();
+        return;
+      }
+      res.sendFile(path.join(webDistDir, 'index.html'));
+    });
+  }
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof DomainError) {

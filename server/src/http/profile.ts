@@ -29,7 +29,7 @@ export function createProfileRouter(db: Database): Router {
     const [row] = await db
       .select()
       .from(users)
-      .where(eq(users.id, req.auth!.user.id));
+      .where(eq(users.id, req.authContext!.user.id));
 
     res.json({
       user: {
@@ -71,7 +71,7 @@ export function createProfileRouter(db: Database): Router {
     const [updated] = await db
       .update(users)
       .set(updates)
-      .where(eq(users.id, req.auth!.user.id))
+      .where(eq(users.id, req.authContext!.user.id))
       .returning();
 
     res.json({
@@ -94,7 +94,7 @@ export function createProfileRouter(db: Database): Router {
     const thirtyDaysSeconds = 30 * 24 * 60 * 60;
     const { token, expiresAt } = await createApiToken(
       db,
-      req.auth!.user.id,
+      req.authContext!.user.id,
       'external',
       thirtyDaysSeconds,
     );
