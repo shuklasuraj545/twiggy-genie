@@ -228,5 +228,17 @@ describe('cart rules', () => {
     expect(options.fallbackSameCategory.length).toBeGreaterThan(0);
     expect(options.fallbackSameCategory[0]!.spice_level).toBe(0);
     expect(options.fallbackSameCategory[0]!.dish_id).toBe('D1213');
+
+    // D1819 is Paneer Butter Masala (Large) (spice 1, Rs 272) at R073
+    // R073 has no milder paneer dish, so fallbackSameCategory[0] must be Dal Makhani (Regular) (D1809, spice 0, Rs 341)
+    const r073Options = await findMilderSwapOptions(conn.db, user, 'D1819');
+    expect(r073Options.current.spice_level).toBe(1);
+    expect(r073Options.sameIngredient).toHaveLength(0);
+    expect(r073Options.fallbackSameCategory[0]).toMatchObject({
+      dish_id: 'D1809',
+      name: 'Dal Makhani (Regular)',
+      spice_level: 0,
+      price: 341,
+    });
   });
 });

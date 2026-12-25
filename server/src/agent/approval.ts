@@ -45,8 +45,15 @@ export function isRejectionMessage(message: string): boolean {
   return REJECTION_PHRASES.has(normalizeWholeMessage(message));
 }
 
-const EDIT_OR_INTENT_HINT =
-  /\b(add|remove|delete|swap|replace|change|make it|less|more|spicy|mild|search|find|show|menu|price|eta|minutes|cancel|track|status|order|instead|another|different|under|below|within|no |without )\b/i;
+const VERY_SHORT_UNCLEAR_RE = /^(?:hmm+|uh+|um+|er+|ah+|maybe|wait|hold on|not sure|idk|dunno|ok\?|yes\?|no\?|\?+|\.+)$/i;
+
+function isVeryShortUnclearReply(message: string): boolean {
+  const trimmed = message.trim();
+  if (!trimmed) return true;
+  if (VERY_SHORT_UNCLEAR_RE.test(trimmed)) return true;
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  return words.length === 1 && trimmed.length <= 6 && !/\d/.test(trimmed);
+}
 
 export type PendingApprovalOutcome =
   | { kind: 'none' }
@@ -107,13 +114,14 @@ export async function handlePendingApproval(
     };
   }
 
-  // If the user is clearly asking to edit cart/search/constraints, let the agent handle it.
-  if (EDIT_OR_INTENT_HINT.test(userMessage)) {
-    return { kind: 'none' };
+  // Only very short unclear replies (e.g. "hmm", "maybe") get the yes/no reminder.
+  // All other requests (e.g. "any other option", "swap", "make it two") go to the model.
+  if (isVeryShortUnclearReply(userMessage)) {
+    return {
+      kind: 'unclear',
+      message: 'Your order preview is waiting for confirmation. Please reply "yes" to place the order, or "no" to cancel.',
+    };
   }
 
-  return {
-    kind: 'unclear',
-    message: 'Your order preview is waiting for confirmation. Please reply "yes" to place the order, or "no" to cancel.',
-  };
+  return { kind: 'none' };
 }

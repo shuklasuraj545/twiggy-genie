@@ -80,8 +80,28 @@ describe('approval matching and pending confirmation flow', () => {
       conversation_id: conv!.id,
     });
 
-    const unclear = await handlePendingApproval(conn.db, user, conv!.id, 'hmm maybe');
+    const unclear = await handlePendingApproval(conn.db, user, conv!.id, 'hmm');
     expect(unclear.kind).toBe('unclear');
+
+    const maybe = await handlePendingApproval(conn.db, user, conv!.id, 'maybe');
+    expect(maybe.kind).toBe('unclear');
+
+    // Non-yes/no requests must pass through to the model and never count as approval
+    const otherOption = await handlePendingApproval(
+      conn.db,
+      user,
+      conv!.id,
+      'any other option',
+    );
+    expect(otherOption.kind).toBe('none');
+
+    const swapReq = await handlePendingApproval(
+      conn.db,
+      user,
+      conv!.id,
+      'swap it for something less spicy',
+    );
+    expect(swapReq.kind).toBe('none');
 
     const first = await handlePendingApproval(conn.db, user, conv!.id, 'ok');
     expect(first.kind).toBe('needs_second_approval');

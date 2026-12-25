@@ -17,7 +17,8 @@ import type { Database } from '../db/client.js';
 import { confirmations, conversations, messages } from '../db/schema.js';
 import { loadActiveCart } from '../domain/cart.js';
 import type { StoredConstraints } from '../domain/confirmation.js';
-import { stricterDiet } from '../domain/diet.js';
+import { mergeDietAndAllergens, stricterDiet } from '../domain/diet.js';
+import { extractMainIngredient, findMilderSwapOptions } from '../domain/menu.js';
 import type { UserContext } from '../domain/search.js';
 import { handlePendingApproval } from './approval.js';
 import {
@@ -338,8 +339,119 @@ export async function runGenieChat(params: {
       return;
     }
 
-    // 6. Normal LLM turn
+    // 6. Deterministic less-spicy swap handling when cart has 1 item
+    const wantsLessSpicySwap =
+      /\b(?:less\s+spicy|milder|lower\s+spice|kam\s+teekha|kam\s+spicy)\b/i.test(userMessage) &&
+      /\b(?:swap|change|replace|switch|instead|something)\b/i.test(userMessage);
+
     const cart = await loadActiveCart(db, user);
+
+    if (wantsLessSpicySwap && cart.items.length === 1) {
+      const targetItem = cart.items[0]!;
+      const merged = mergeDietAndAllergens(user, {
+        require_diet: storedConstraints.require_diet,
+        exclude_allergens: storedConstraints.exclude_allergens,
+      });
+      const swapUser: UserContext = {
+        ...user,
+        diet: merged.diet,
+        allergens: merged.allergens,
+      };
+      const options = await findMilderSwapOptions(db, swapUser, targetItem.dish_id);
+
+      if (options.current.spice_level === 0) {
+        const reply = `**${options.current.name}** is already at spice level 0, which is the mildest available.`;
+        await db.insert(messages).values({
+          conversationId: convId,
+          role: 'assistant',
+          parts: { role: 'assistant', content: reply },
+        });
+        const stream = createUIMessageStream({
+          execute: ({ writer }) => {
+            writeFixedText(writer, reply);
+          },
+        });
+        await pipeUIMessageStreamToResponse({
+          response: res,
+          stream,
+          headers: { 'x-conversation-id': convId },
+        });
+        await cleanup();
+        return;
+      }
+
+      if (options.sameIngredient.length > 0) {
+        const best = options.sameIngredient[0]!;
+        const swapTool = rawTools['update_cart_item'];
+        if (!swapTool?.execute) {
+          throw new Error('update_cart_item tool unavailable');
+        }
+        const toolCallId = crypto.randomUUID();
+        const swapInput = {
+          action: 'swap',
+          cart_item_id: targetItem.cart_item_id,
+          replacement_dish_id: best.dish_id,
+          require_lower_spice: true,
+        };
+        const swapResult = await swapTool.execute(swapInput, {
+          toolCallId,
+          messages: [],
+          abortSignal: abortController.signal,
+          context: undefined,
+        });
+        const reply = `Swapped **${options.current.name}** (spice ${options.current.spice_level}) for **${best.name}** (spice ${best.spice_level}, Rs ${best.price}). Would you like me to preview the updated order?`;
+        await db.insert(messages).values({
+          conversationId: convId,
+          role: 'assistant',
+          parts: { role: 'assistant', content: reply },
+        });
+        const stream = createUIMessageStream({
+          execute: ({ writer }) => {
+            writer.write({
+              type: 'tool-input-available',
+              toolCallId,
+              toolName: 'update_cart_item',
+              input: swapInput,
+            });
+            writer.write({ type: 'tool-output-available', toolCallId, output: swapResult });
+            writeFixedText(writer, reply);
+          },
+        });
+        await pipeUIMessageStreamToResponse({
+          response: res,
+          stream,
+          headers: { 'x-conversation-id': convId },
+        });
+        await cleanup();
+        return;
+      }
+
+      if (options.fallbackSameCategory.length > 0) {
+        const best = options.fallbackSameCategory[0]!;
+        const ing = extractMainIngredient(options.current.name);
+        const ingNote = ing ? `milder ${ing} dish` : 'milder dish with the same main ingredient';
+        const reply = `There is no ${ingNote} in ${options.current.category} at **${cart.restaurant?.name ?? 'this restaurant'}**. The best milder option in the same category is **${best.name}** (spice level ${best.spice_level}, Rs ${best.price}). Would you like me to swap your cart to **${best.name}**?`;
+        await db.insert(messages).values({
+          conversationId: convId,
+          role: 'assistant',
+          parts: { role: 'assistant', content: reply },
+        });
+        const stream = createUIMessageStream({
+          execute: ({ writer }) => {
+            writeFixedText(writer, reply);
+          },
+        });
+        await pipeUIMessageStreamToResponse({
+          response: res,
+          stream,
+          headers: { 'x-conversation-id': convId },
+        });
+        await cleanup();
+        return;
+      }
+    }
+
+    // 7. Normal LLM turn
     const mealTime = getIstMealTime();
     const [weather, pastOrdersHint, historyRows] = await Promise.all([
       getCityWeatherSummary(user.city, user.lat, user.lng),
