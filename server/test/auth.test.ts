@@ -157,4 +157,79 @@ describe('auth, isolation, and HTTP API', () => {
     const cookie = demoRes.headers.get('set-cookie');
     expect(cookie).toContain('twiggy_session=');
   });
+
+  it('allows http://localhost:5173 in development, rejects it in production, and always rejects unknown origins', async () => {
+    const demoRes = await fetch(`${baseUrl}/api/auth/demo`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ preset: 'veg_peanut' }),
+    });
+    const setCookie = demoRes.headers.get('set-cookie')!;
+    const sessionCookie = setCookie.split(';')[0]!;
+
+    const prevEnv = process.env.NODE_ENV;
+    try {
+      // Development allows http://localhost:5173
+      process.env.NODE_ENV = 'development';
+      const devAllowed = await fetch(`${baseUrl}/api/me`, {
+        method: 'PUT',
+        headers: {
+          cookie: sessionCookie,
+          origin: 'http://localhost:5173',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Dev Origin User' }),
+      });
+      expect(devAllowed.status).toBe(200);
+
+      // Unknown origin rejected in development
+      const devEvil = await fetch(`${baseUrl}/api/me`, {
+        method: 'PUT',
+        headers: {
+          cookie: sessionCookie,
+          origin: 'https://evil.example',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Evil User' }),
+      });
+      expect(devEvil.status).toBe(401);
+
+      // Production rejects http://localhost:5173 and unknown origins, allows PUBLIC_BASE_URL
+      process.env.NODE_ENV = 'production';
+      const prodDevOrigin = await fetch(`${baseUrl}/api/me`, {
+        method: 'PUT',
+        headers: {
+          cookie: sessionCookie,
+          origin: 'http://localhost:5173',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Prod Dev Origin' }),
+      });
+      expect(prodDevOrigin.status).toBe(401);
+
+      const prodEvil = await fetch(`${baseUrl}/api/me`, {
+        method: 'PUT',
+        headers: {
+          cookie: sessionCookie,
+          origin: 'https://evil.example',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Prod Evil' }),
+      });
+      expect(prodEvil.status).toBe(401);
+
+      const prodPublic = await fetch(`${baseUrl}/api/me`, {
+        method: 'PUT',
+        headers: {
+          cookie: sessionCookie,
+          origin: 'http://localhost:3000',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Prod Public Origin' }),
+      });
+      expect(prodPublic.status).toBe(200);
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
+  });
 });

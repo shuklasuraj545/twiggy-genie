@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { config } from '../config.js';
 import type { Database } from '../db/client.js';
 import { DomainError } from '../domain/errors.js';
 import type { UserContext } from '../domain/search.js';
@@ -21,34 +22,44 @@ declare global {
 
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+function isAllowedOrigin(originValue: string, hostHeader: string | undefined): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(originValue);
+  } catch {
+    return false;
+  }
+
+  const publicOrigin = new URL(config.PUBLIC_BASE_URL).origin;
+  const env = process.env.NODE_ENV ?? config.NODE_ENV;
+
+  if (env === 'production') {
+    return parsed.origin === publicOrigin;
+  }
+
+  if (parsed.origin === 'http://localhost:5173' || parsed.origin === publicOrigin) {
+    return true;
+  }
+
+  return Boolean(hostHeader && parsed.host === hostHeader);
+}
+
 function verifySameOrigin(req: Request): void {
   if (!STATE_CHANGING_METHODS.has(req.method)) return;
 
   const host = req.get('host');
   const origin = req.get('origin');
   if (origin) {
-    try {
-      const originHost = new URL(origin).host;
-      if (host && originHost !== host) {
-        throw new DomainError('UNAUTHORIZED', 'Cross-origin request rejected.');
-      }
-    } catch (err) {
-      if (err instanceof DomainError) throw err;
-      throw new DomainError('UNAUTHORIZED', 'Invalid Origin header.');
+    if (!isAllowedOrigin(origin, host)) {
+      throw new DomainError('UNAUTHORIZED', 'Cross-origin request rejected.');
     }
     return;
   }
 
   const referer = req.get('referer');
   if (referer) {
-    try {
-      const refHost = new URL(referer).host;
-      if (host && refHost !== host) {
-        throw new DomainError('UNAUTHORIZED', 'Cross-origin referer rejected.');
-      }
-    } catch (err) {
-      if (err instanceof DomainError) throw err;
-      throw new DomainError('UNAUTHORIZED', 'Invalid Referer header.');
+    if (!isAllowedOrigin(referer, host)) {
+      throw new DomainError('UNAUTHORIZED', 'Cross-origin referer rejected.');
     }
   }
 }
