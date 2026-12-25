@@ -3,17 +3,21 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "server"
+    "server",
+    "web"
   ],
   "scripts": {
     "setup": "npm install && npm run db:migrate && npm run db:seed",
-    "dev": "npm --workspace=server run dev",
-    "build": "npm --workspace=server run build",
+    "dev": "concurrently \"npm --workspace=server run dev\" \"npm --workspace=web run dev\"",
+    "build": "npm --workspace=server run build && npm --workspace=web run build",
     "start": "npm --workspace=server run start",
-    "typecheck": "npm --workspace=server run typecheck",
+    "typecheck": "npm --workspace=server run typecheck && npm --workspace=web run typecheck",
     "test": "npm --workspace=server run test",
     "db:generate": "npm --workspace=server run db:generate",
     "db:migrate": "npm --workspace=server run db:migrate",
     "db:seed": "npm --workspace=server run db:seed"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
   }
 }

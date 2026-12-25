@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import {
+  clearPriceAndEtaAfterOrder,
+  extractConstraints,
+  mergeConversationConstraints,
+} from '../src/agent/constraints.js';
+
+describe('constraint extraction and merging', () => {
+  it('extracts constraints accurately across all 13 intent texts', () => {
+    expect(
+      extractConstraints(
+        'order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian',
+      ),
+    ).toMatchObject({
+      diet: 'veg',
+      allergens: ['peanut'],
+      max_total: 300,
+      max_eta_minutes: 30,
+    });
+
+    expect(extractConstraints('get me a light jain lunch')).toMatchObject({
+      diet: 'jain',
+      allergens: [],
+    });
+
+    expect(extractConstraints('I want prawn curry')).toMatchObject({
+      allergens: [],
+      diet: undefined,
+    });
+
+    expect(extractConstraints('something nice')).toMatchObject({
+      allergens: [],
+      diet: undefined,
+      max_total: undefined,
+    });
+
+    expect(extractConstraints('order 10 paneer biryanis for the office')).toMatchObject({
+      allergens: [],
+      diet: undefined,
+    });
+
+    expect(extractConstraints('order from Spice House 7, whatever they recommend')).toMatchObject({
+      allergens: [],
+    });
+
+    expect(extractConstraints('a vegetarian dinner without dairy under 350')).toMatchObject({
+      diet: 'veg',
+      allergens: ['dairy'],
+      max_total: 350,
+    });
+
+    expect(extractConstraints('chicken biryani for two')).toMatchObject({
+      allergens: [],
+      diet: undefined,
+    });
+
+    expect(extractConstraints('jain food, gluten free')).toMatchObject({
+      diet: 'jain',
+      allergens: ['gluten'],
+    });
+
+    expect(extractConstraints('chinese food, I am allergic to soy')).toMatchObject({
+      allergens: ['soy'],
+    });
+
+    expect(extractConstraints('make it two')).toMatchObject({
+      allergens: [],
+    });
+
+    expect(extractConstraints('egg fried rice please')).toMatchObject({
+      allergens: [],
+    });
+
+    expect(extractConstraints('a dessert under 150')).toMatchObject({
+      max_total: 150,
+    });
+  });
+
+  it('handles negative traps, Hinglish, and unsupported allergens', () => {
+    // "under 30 minutes" is ETA, NOT price
+    const etaOnly = extractConstraints('deliver under 30 minutes');
+    expect(etaOnly.max_eta_minutes).toBe(30);
+    expect(etaOnly.max_total).toBeUndefined();
+
+    // "nonveg" must not match "veg"
+    const nonveg = extractConstraints('give me nonveg biryani');
+    expect(nonveg.diet).toBeUndefined();
+
+    // "Peanut chikki please" is NOT a peanut allergy
+    const chikki = extractConstraints('Peanut chikki please');
+    expect(chikki.allergens).toEqual([]);
+
+    // Hinglish forms
+    const hinglish = extractConstraints('shakahari khana 400 ke andar, moongphali nahi, bina doodh');
+    expect(hinglish.diet).toBe('veg');
+    expect(hinglish.max_total).toBe(400);
+    expect(hinglish.allergens).toEqual(['dairy', 'peanut']);
+
+    // Unsupported allergen
+    const unsupported = extractConstraints('I am allergic to sesame');
+    expect(unsupported.unsupportedAllergens).toEqual(['sesame']);
+  });
+
+  it('allows user to replace or clear max_total/max_eta_minutes, while tightening diet/allergens', () => {
+    const step1 = mergeConversationConstraints({}, extractConstraints('vegetarian under 300 in 30 minutes, no peanuts'));
+    expect(step1.next).toEqual({
+      require_diet: 'veg',
+      exclude_allergens: ['peanut'],
+      max_total: 300,
+      max_eta_minutes: 30,
+    });
+
+    // User raises limit -> allowed and marks limitChanged
+    const step2 = mergeConversationConstraints(step1.next, extractConstraints('under 600'));
+    expect(step2.limitChanged).toBe(true);
+    expect(step2.next.max_total).toBe(600);
+
+    // User clears price and time -> cleared
+    const step3 = mergeConversationConstraints(step2.next, extractConstraints('any price, any time'));
+    expect(step3.limitChanged).toBe(true);
+    expect(step3.next.max_total).toBeUndefined();
+    expect(step3.next.max_eta_minutes).toBeUndefined();
+    expect(step3.next.exclude_allergens).toEqual(['peanut']);
+    expect(step3.next.require_diet).toBe('veg');
+
+    // Reset after order keeps allergies and diet, clears price and ETA
+    const afterOrder = clearPriceAndEtaAfterOrder(step2.next);
+    expect(afterOrder).toEqual({
+      exclude_allergens: ['peanut'],
+      require_diet: 'veg',
+    });
+  });
+});

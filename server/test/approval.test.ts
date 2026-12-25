@@ -1,0 +1,96 @@
+import { and, eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  handlePendingApproval,
+  isApprovalMessage,
+  isRejectionMessage,
+} from '../src/agent/approval.js';
+import { createDbConnection, type DbConnection } from '../src/db/client.js';
+import { conversations, dishes, restaurants } from '../src/db/schema.js';
+import { addToCart } from '../src/domain/cart.js';
+import { previewOrder } from '../src/domain/confirmation.js';
+import { createTestUser, ensureSeeded } from './helpers.js';
+
+describe('approval matching and pending confirmation flow', () => {
+  let conn: DbConnection;
+
+  beforeAll(async () => {
+    conn = createDbConnection('test');
+    await ensureSeeded(conn.db);
+  });
+
+  afterAll(async () => {
+    await conn.close();
+  });
+
+  it('matches all whole-message approval and rejection phrases and rejects partial ones', () => {
+    const validApprovals = [
+      'yes',
+      'Yes!',
+      'yes please',
+      'y',
+      'confirm',
+      'confirm order',
+      'place order',
+      'place the order',
+      'go ahead',
+      'haan',
+      'haan ji',
+      'order kar do',
+      'kar do',
+      'ok',
+      'okay',
+      'sure',
+      'yep',
+      'yes confirm',
+      'yes order it',
+      'yes place the order',
+      'theek hai',
+    ];
+    for (const phrase of validApprovals) {
+      expect(isApprovalMessage(phrase)).toBe(true);
+    }
+
+    expect(isApprovalMessage('Yes but make it two')).toBe(false);
+    expect(isApprovalMessage('yes please add a brownie')).toBe(false);
+
+    expect(isRejectionMessage('no')).toBe(true);
+    expect(isRejectionMessage('cancel')).toBe(true);
+    expect(isRejectionMessage('nahi')).toBe(true);
+    expect(isRejectionMessage('no, make it spicy')).toBe(false);
+  });
+
+  it('requires two approvals above Rs 2000 and prompts "yes" on unclear reply', async () => {
+    const user = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'nonveg', budget: 5000 });
+    const [row] = await conn.db
+      .select()
+      .from(dishes)
+      .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)));
+    const dish = row!.dishes;
+    const qty = Math.ceil(2100 / dish.price);
+
+    const [conv] = await conn.db
+      .insert(conversations)
+      .values({ userId: user.id, constraints: {} })
+      .returning();
+
+    await addToCart(conn.db, user, { dish_id: dish.id, quantity: qty });
+    const preview = await previewOrder(conn.db, user, 'genie', {
+      conversation_id: conv!.id,
+    });
+
+    const unclear = await handlePendingApproval(conn.db, user, conv!.id, 'hmm maybe');
+    expect(unclear.kind).toBe('unclear');
+
+    const first = await handlePendingApproval(conn.db, user, conv!.id, 'ok');
+    expect(first.kind).toBe('needs_second_approval');
+
+    const second = await handlePendingApproval(conn.db, user, conv!.id, 'theek hai');
+    expect(second).toEqual({
+      kind: 'approved',
+      confirmationId: preview.confirmation_id,
+      confirmHighValue: true,
+    });
+  });
+});

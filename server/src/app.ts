@@ -8,6 +8,7 @@ import type { Database } from './db/client.js';
 import { DomainError } from './domain/errors.js';
 import { OrderSimulator } from './domain/simulator.js';
 import { createAuthRouter } from './http/auth.js';
+import { createChatRouter } from './http/chat.js';
 import { createCommerceRouter } from './http/commerce.js';
 import { createEvalRouter } from './http/eval.js';
 import { createOrdersRouter } from './http/orders.js';
@@ -16,7 +17,11 @@ import { createMcpExpressMiddleware } from './mcp/handler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function createApp(db: Database, simulator: OrderSimulator = new OrderSimulator(db)) {
+export function createApp(
+  db: Database,
+  simulator: OrderSimulator = new OrderSimulator(db),
+  getPort: () => number = () => 3000,
+) {
   const app = express();
   app.set('trust proxy', 1);
 
@@ -31,6 +36,7 @@ export function createApp(db: Database, simulator: OrderSimulator = new OrderSim
   app.use('/api/auth', createAuthRouter(db));
   app.use('/api/me', createProfileRouter(db));
   app.use('/api/eval', createEvalRouter(db));
+  app.use('/api', createChatRouter(db, getPort));
   app.use('/api', createCommerceRouter(db));
   app.use('/api', createOrdersRouter(db, simulator));
 

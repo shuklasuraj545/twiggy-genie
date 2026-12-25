@@ -1,0 +1,445 @@
+import crypto from 'node:crypto';
+import { createMCPClient } from '@ai-sdk/mcp';
+import {
+  createUIMessageStream,
+  pipeUIMessageStreamToResponse,
+  stepCountIs,
+  streamText,
+  type ModelMessage,
+  type Tool,
+  type UIMessageStreamWriter,
+} from 'ai';
+import { and, asc, eq, inArray } from 'drizzle-orm';
+import type { Response } from 'express';
+import { createApiToken, revokeToken } from '../auth/tokens.js';
+import { config } from '../config.js';
+import type { Database } from '../db/client.js';
+import { confirmations, conversations, messages } from '../db/schema.js';
+import { loadActiveCart } from '../domain/cart.js';
+import type { StoredConstraints } from '../domain/confirmation.js';
+import { stricterDiet } from '../domain/diet.js';
+import type { UserContext } from '../domain/search.js';
+import { handlePendingApproval } from './approval.js';
+import {
+  clearPriceAndEtaAfterOrder,
+  extractConstraints,
+  mergeConversationConstraints,
+} from './constraints.js';
+import { getGoogleModel, getOpenRouterFallbackModel, shouldUseSmartModel } from './models.js';
+import { buildSystemPrompt, getCityWeatherSummary, getIstMealTime, getPastOrdersHint } from './prompt.js';
+
+type StoredMessageRow = typeof messages.$inferSelect;
+
+export function sliceRecentMessages(rows: StoredMessageRow[], maxCount = 20): ModelMessage[] {
+  const modelMsgs = rows.map((r) => r.parts as ModelMessage);
+  if (modelMsgs.length <= maxCount) {
+    return modelMsgs;
+  }
+  let startIdx = modelMsgs.length - maxCount;
+  // Never split a tool call from its tool result: advance startIdx past leading tool messages.
+  while (startIdx < modelMsgs.length && modelMsgs[startIdx]?.role === 'tool') {
+    startIdx += 1;
+  }
+  return modelMsgs.slice(startIdx);
+}
+
+function wrapMcpTools(
+  rawTools: Record<string, Tool>,
+  constraints: StoredConstraints,
+  onToolError: () => void,
+): Record<string, Tool> {
+  const wrapped: Record<string, Tool> = {};
+
+  for (const [name, tool] of Object.entries(rawTools)) {
+    wrapped[name] = {
+      ...tool,
+      execute: async (input: unknown, options) => {
+        const args =
+          input && typeof input === 'object' ? { ...(input as Record<string, unknown>) } : {};
+
+        // Server-enforced tightening: model can never loosen constraints.
+        if (constraints.exclude_allergens?.length) {
+          const argAllergens = Array.isArray(args.exclude_allergens)
+            ? (args.exclude_allergens as string[])
+            : [];
+          args.exclude_allergens = [
+            ...new Set([...argAllergens, ...constraints.exclude_allergens]),
+          ];
+        }
+        if (constraints.require_diet) {
+          const argDiet = typeof args.require_diet === 'string' ? args.require_diet : undefined;
+          args.require_diet = argDiet
+            ? stricterDiet(constraints.require_diet, argDiet as typeof constraints.require_diet)
+            : constraints.require_diet;
+        }
+        if (name === 'preview_order' || name === 'search_restaurants') {
+          if (constraints.max_eta_minutes !== undefined) {
+            const argEta = typeof args.max_eta_minutes === 'number' ? args.max_eta_minutes : undefined;
+            args.max_eta_minutes =
+              argEta !== undefined
+                ? Math.min(argEta, constraints.max_eta_minutes)
+                : constraints.max_eta_minutes;
+          }
+        }
+        if (name === 'preview_order' && constraints.max_total !== undefined) {
+          const argTotal = typeof args.max_total === 'number' ? args.max_total : undefined;
+          args.max_total =
+            argTotal !== undefined
+              ? Math.min(argTotal, constraints.max_total)
+              : constraints.max_total;
+        }
+
+        if (!tool.execute) {
+          throw new Error(`Tool ${name} has no execute handler`);
+        }
+
+        const result = await tool.execute(args, options);
+        if (
+          result &&
+          typeof result === 'object' &&
+          'isError' in result &&
+          (result as { isError?: boolean }).isError
+        ) {
+          onToolError();
+        }
+        return result;
+      },
+    } as Tool;
+  }
+
+  return wrapped;
+}
+
+function writeFixedText(writer: UIMessageStreamWriter, text: string): void {
+  const id = crypto.randomUUID();
+  writer.write({ type: 'text-start', id });
+  writer.write({ type: 'text-delta', id, delta: text });
+  writer.write({ type: 'text-end', id });
+}
+
+export async function runGenieChat(params: {
+  db: Database;
+  user: UserContext;
+  conversationId?: string;
+  userMessage: string;
+  port: number;
+  res: Response;
+}): Promise<void> {
+  const { db, user, userMessage, port, res } = params;
+
+  // 1. Load or create conversation
+  let convId = params.conversationId;
+  let storedConstraints: StoredConstraints = {};
+
+  if (convId) {
+    const [existing] = await db
+      .select()
+      .from(conversations)
+      .where(and(eq(conversations.id, convId), eq(conversations.userId, user.id)));
+    if (!existing) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Conversation not found.' } });
+      return;
+    }
+    storedConstraints = (existing.constraints ?? {}) as StoredConstraints;
+  } else {
+    const [created] = await db
+      .insert(conversations)
+      .values({ userId: user.id, constraints: {} })
+      .returning();
+    convId = created!.id;
+  }
+
+  // 2. Extract constraints from user message and merge
+  const extracted = extractConstraints(userMessage);
+  const { next: nextConstraints, limitChanged } = mergeConversationConstraints(
+    storedConstraints,
+    extracted,
+  );
+  storedConstraints = nextConstraints;
+
+  await db
+    .update(conversations)
+    .set({ constraints: storedConstraints })
+    .where(eq(conversations.id, convId));
+
+  if (limitChanged) {
+    await db
+      .update(confirmations)
+      .set({ status: 'VOID' })
+      .where(
+        and(
+          eq(confirmations.userId, user.id),
+          inArray(confirmations.status, ['PENDING', 'APPROVED']),
+        ),
+      );
+  }
+
+  // Persist user message
+  await db.insert(messages).values({
+    conversationId: convId,
+    role: 'user',
+    parts: { role: 'user', content: userMessage },
+  });
+
+  // 3. Mint short-lived genie token (5 min)
+  const { token: genieToken } = await createApiToken(db, user.id, 'genie', 300);
+
+  const abortController = new AbortController();
+  res.on('close', () => {
+    abortController.abort();
+  });
+
+  let mcpClient: Awaited<ReturnType<typeof createMCPClient>> | null = null;
+
+  const cleanup = async () => {
+    try {
+      await mcpClient?.close();
+    } catch {
+      // ignore close errors
+    }
+    try {
+      await revokeToken(db, genieToken);
+    } catch {
+      // ignore revoke errors
+    }
+  };
+
+  try {
+    mcpClient = await createMCPClient({
+      transport: {
+        type: 'http',
+        url: `http://127.0.0.1:${port}/mcp`,
+        headers: { Authorization: `Bearer ${genieToken}` },
+      },
+    });
+
+    const rawTools = (await mcpClient.tools()) as Record<string, Tool>;
+
+    // 4. Unsupported allergen guard
+    if (extracted.unsupportedAllergens.length > 0) {
+      const reply = `I cannot reliably filter for "${extracted.unsupportedAllergens.join(', ')}" because it is not one of the 7 tracked allergens (dairy, gluten, soy, peanut, tree_nut, egg, shellfish). Would you like me to check a specific dish's listed ingredients instead before adding anything?`;
+      await db.insert(messages).values({
+        conversationId: convId,
+        role: 'assistant',
+        parts: { role: 'assistant', content: reply },
+      });
+      const stream = createUIMessageStream({
+        execute: ({ writer }) => {
+          writeFixedText(writer, reply);
+        },
+      });
+      await pipeUIMessageStreamToResponse({
+        response: res,
+        stream,
+        headers: { 'x-conversation-id': convId },
+      });
+      await cleanup();
+      return;
+    }
+
+    // 5. Pending approval check
+    const approval = await handlePendingApproval(db, user, convId, userMessage);
+    if (approval.kind === 'needs_second_approval' || approval.kind === 'rejected' || approval.kind === 'unclear') {
+      await db.insert(messages).values({
+        conversationId: convId,
+        role: 'assistant',
+        parts: { role: 'assistant', content: approval.message },
+      });
+      const stream = createUIMessageStream({
+        execute: ({ writer }) => {
+          writeFixedText(writer, approval.message);
+        },
+      });
+      await pipeUIMessageStreamToResponse({
+        response: res,
+        stream,
+        headers: { 'x-conversation-id': convId },
+      });
+      await cleanup();
+      return;
+    }
+
+    if (approval.kind === 'approved') {
+      const placeTool = rawTools['place_order'];
+      if (!placeTool?.execute) {
+        throw new Error('place_order tool unavailable');
+      }
+      const toolCallId = crypto.randomUUID();
+      const placeInput = {
+        confirmation_id: approval.confirmationId,
+        confirm_high_value: approval.confirmHighValue,
+      };
+      const placeResult = await placeTool.execute(placeInput, {
+        toolCallId,
+        messages: [],
+        abortSignal: abortController.signal,
+        context: undefined,
+      });
+
+      const resetConstraints = clearPriceAndEtaAfterOrder(storedConstraints);
+      await db
+        .update(conversations)
+        .set({ constraints: resetConstraints })
+        .where(eq(conversations.id, convId));
+
+      const resultObj = placeResult as {
+        isError?: boolean;
+        structuredContent?: { order?: { order_id: string; restaurant_name: string; total: number; eta_minutes: number } };
+        content?: Array<{ text?: string }>;
+      };
+      const reply = resultObj.isError
+        ? `Could not place the order: ${resultObj.content?.[0]?.text ?? 'Unknown error'}`
+        : `Order placed! Order ID: ${resultObj.structuredContent?.order?.order_id ?? ''}. Total: Rs ${resultObj.structuredContent?.order?.total ?? ''}, ETA: ${resultObj.structuredContent?.order?.eta_minutes ?? ''} minutes from ${resultObj.structuredContent?.order?.restaurant_name ?? ''}.`;
+
+      await db.insert(messages).values({
+        conversationId: convId,
+        role: 'assistant',
+        parts: { role: 'assistant', content: reply },
+      });
+
+      const stream = createUIMessageStream({
+        execute: ({ writer }) => {
+          writer.write({ type: 'tool-input-available', toolCallId, toolName: 'place_order', input: placeInput });
+          writer.write({ type: 'tool-output-available', toolCallId, output: placeResult });
+          writeFixedText(writer, reply);
+        },
+      });
+      await pipeUIMessageStreamToResponse({
+        response: res,
+        stream,
+        headers: { 'x-conversation-id': convId },
+      });
+      await cleanup();
+      return;
+    }
+
+    // 6. Normal LLM turn
+    const cart = await loadActiveCart(db, user);
+    const mealTime = getIstMealTime();
+    const [weather, pastOrdersHint, historyRows] = await Promise.all([
+      getCityWeatherSummary(user.city, user.lat, user.lng),
+      getPastOrdersHint(db, user.id),
+      db
+        .select()
+        .from(messages)
+        .where(eq(messages.conversationId, convId))
+        .orderBy(asc(messages.createdAt)),
+    ]);
+
+    const system = buildSystemPrompt({
+      user,
+      constraints: storedConstraints,
+      cart,
+      mealTime,
+      weather,
+      pastOrdersHint,
+    });
+
+    const recentMessages = sliceRecentMessages(historyRows, 20);
+    let hadToolError = false;
+    const tools = wrapMcpTools(rawTools, storedConstraints, () => {
+      hadToolError = true;
+    });
+    // Expose all tools except place_order to the model? No, keep place_order or let schema/domain block it;
+    // actually, removing place_order from model tools or keeping it blocked by AWAITING_APPROVAL both enforce it.
+    // Domain already blocks genie place_order with AWAITING_APPROVAL!
+
+    // Tag new confirmations created in this conversation with conversationId
+    const origPreview = tools['preview_order'];
+    if (origPreview?.execute) {
+      const origExec = origPreview.execute;
+      tools['preview_order'] = {
+        ...origPreview,
+        execute: async (input, options) => {
+          const out = await origExec(input, options);
+          const confId = (out as { structuredContent?: { confirmation_id?: string } })
+            ?.structuredContent?.confirmation_id;
+          if (confId) {
+            await db
+              .update(confirmations)
+              .set({ conversationId: convId })
+              .where(eq(confirmations.id, confId));
+          }
+          return out;
+        },
+      } as Tool;
+    }
+
+    const runWithModel = async (useOpenRouter: boolean) => {
+      const initialModel = useOpenRouter
+        ? getOpenRouterFallbackModel() ?? getGoogleModel('fast')
+        : getGoogleModel(shouldUseSmartModel({ stepNumber: 0, hadToolError: false, userMessage }) ? 'smart' : 'fast');
+
+      return streamText({
+        model: initialModel,
+        system,
+        messages: recentMessages,
+        tools,
+        stopWhen: stepCountIs(8),
+        abortSignal: abortController.signal,
+        prepareStep: ({ stepNumber, messages: stepMessages }) => {
+          if (useOpenRouter) return { messages: stepMessages };
+          const tier = shouldUseSmartModel({ stepNumber, hadToolError, userMessage })
+            ? 'smart'
+            : 'fast';
+          return {
+            model: getGoogleModel(tier),
+            messages: stepMessages,
+          };
+        },
+        onFinish: async ({ response }) => {
+          for (const msg of response.messages) {
+            await db.insert(messages).values({
+              conversationId: convId!,
+              role: msg.role,
+              parts: msg,
+            });
+          }
+        },
+      });
+    };
+
+    const stream = createUIMessageStream({
+      execute: async ({ writer }) => {
+        let lastErr: unknown;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const result = await runWithModel(false);
+            writer.merge(result.toUIMessageStream());
+            await result.consumeStream();
+            return;
+          } catch (err) {
+            lastErr = err;
+            if (attempt < 2) {
+              await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+            }
+          }
+        }
+        const fallback = getOpenRouterFallbackModel();
+        if (fallback) {
+          const result = await runWithModel(true);
+          writer.merge(result.toUIMessageStream());
+          await result.consumeStream();
+          return;
+        }
+        throw lastErr;
+      },
+      onError: (err) => (err instanceof Error ? err.message : 'Agent error'),
+      onFinish: async () => {
+        await cleanup();
+      },
+    });
+
+    await pipeUIMessageStreamToResponse({
+      response: res,
+      stream,
+      headers: { 'x-conversation-id': convId },
+    });
+  } catch (err) {
+    await cleanup();
+    if (!res.headersSent) {
+      const msg = err instanceof Error ? err.message : 'Chat failed';
+      res.status(500).json({ error: { code: 'AGENT_ERROR', message: msg } });
+    }
+  }
+}
