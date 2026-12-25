@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, count, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   handlePendingApproval,
@@ -6,8 +6,8 @@ import {
   isRejectionMessage,
 } from '../src/agent/approval.js';
 import { createDbConnection, type DbConnection } from '../src/db/client.js';
-import { conversations, dishes, restaurants } from '../src/db/schema.js';
-import { addToCart } from '../src/domain/cart.js';
+import { conversations, dishes, orders, restaurants } from '../src/db/schema.js';
+import { addToCart, voidOpenConfirmations } from '../src/domain/cart.js';
 import { previewOrder } from '../src/domain/confirmation.js';
 import { createTestUser, ensureSeeded } from './helpers.js';
 
@@ -160,5 +160,40 @@ describe('approval matching and pending confirmation flow', () => {
     // Genie asked a swap question instead of confirmation, so awaitingConfirmationId is undefined.
     const outcome = await handlePendingApproval(conn.db, user, conv!.id, 'yes', undefined);
     expect(outcome.kind).toBe('none');
+  });
+
+  it('after preview, "how long will it take?" voids confirmation and "yes" creates a fresh preview instead of placing an order', async () => {
+    const user = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'veg', budget: 500 });
+    const [row] = await conn.db
+      .select()
+      .from(dishes)
+      .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)))
+      .then((rows) => rows.filter((r) => r.dishes.vegType === 'veg'));
+
+    const [conv] = await conn.db
+      .insert(conversations)
+      .values({ userId: user.id, constraints: {} })
+      .returning();
+
+    await addToCart(conn.db, user, { dish_id: row!.dishes.id, quantity: 1 });
+    const preview1 = await previewOrder(conn.db, user, 'genie', { conversation_id: conv!.id });
+
+    // User asks "how long will it take?" -> non-preview turn voids open confirmation & clears awaiting_confirmation_id
+    await voidOpenConfirmations(conn.db, user.id);
+
+    // User then says "yes" -> must NOT approve or place an order
+    const outcome = await handlePendingApproval(conn.db, user, conv!.id, 'yes', undefined);
+    expect(outcome.kind).toBe('none');
+
+    const [orderCount] = await conn.db
+      .select({ value: count() })
+      .from(orders)
+      .where(eq(orders.userId, user.id));
+    expect(orderCount?.value).toBe(0);
+
+    // Instead, server issues a fresh preview with a new confirmation_id
+    const preview2 = await previewOrder(conn.db, user, 'genie', { conversation_id: conv!.id });
+    expect(preview2.confirmation_id).not.toBe(preview1.confirmation_id);
   });
 });

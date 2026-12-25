@@ -491,8 +491,125 @@ export async function runGenieChat(params: {
       return;
     }
 
-    // 7. "make it two" on empty cart -> store pending_quantity=2 for next dish only
+    // 7. "yes" when cart is non-empty but no prior-turn preview is awaiting confirmation:
+    // never place an order and never silently do nothing—show a fresh preview and ask again.
     const cart = await loadActiveCart(db, user);
+    if (isApprovalMessage(userMessage)) {
+      if (cart.items.length === 0) {
+        const reply = 'Your cart is empty. What would you like to order?';
+        await db.insert(messages).values({
+          conversationId: convId,
+          role: 'assistant',
+          parts: { role: 'assistant', content: reply },
+        });
+        const stream = createUIMessageStream({
+          execute: ({ writer }) => {
+            writeFixedText(writer, reply);
+          },
+        });
+        await pipeUIMessageStreamToResponse({
+          response: res,
+          stream,
+          headers: { 'x-conversation-id': convId },
+        });
+        await cleanup();
+        return;
+      }
+
+      const previewTool = rawTools['preview_order'];
+      if (!previewTool?.execute) {
+        throw new Error('preview_order tool unavailable');
+      }
+      const previewCallId = crypto.randomUUID();
+      const previewInput: Record<string, unknown> = {};
+      if (storedConstraints.max_total !== undefined) {
+        previewInput.max_total = storedConstraints.max_total;
+      }
+      if (storedConstraints.max_eta_minutes !== undefined) {
+        previewInput.max_eta_minutes = storedConstraints.max_eta_minutes;
+      }
+      if (storedConstraints.exclude_allergens?.length) {
+        previewInput.exclude_allergens = storedConstraints.exclude_allergens;
+      }
+      if (storedConstraints.require_diet) {
+        previewInput.require_diet = storedConstraints.require_diet;
+      }
+
+      const previewResult = await previewTool.execute(previewInput, {
+        toolCallId: previewCallId,
+        messages: [],
+        abortSignal: abortController.signal,
+        context: undefined,
+      });
+
+      const prevObj = previewResult as {
+        isError?: boolean;
+        structuredContent?: {
+          confirmation_id?: string;
+          total?: number;
+          cart?: {
+            restaurant?: { name: string } | null;
+            items?: Array<{ name: string; quantity: number; line_total: number }>;
+            eta_minutes?: number | null;
+          };
+          delivery_address?: { address_line: string };
+        };
+        content?: Array<{ text?: string }>;
+      };
+
+      const newConfId = prevObj.structuredContent?.confirmation_id;
+      if (newConfId) {
+        await db
+          .update(confirmations)
+          .set({ conversationId: convId })
+          .where(eq(confirmations.id, newConfId));
+      }
+      await db
+        .update(conversations)
+        .set({
+          constraints: {
+            ...storedConstraints,
+            awaiting_confirmation_id: newConfId,
+          },
+        })
+        .where(eq(conversations.id, convId));
+
+      const sc = prevObj.structuredContent;
+      const reply = prevObj.isError
+        ? `Could not preview the order: ${prevObj.content?.[0]?.text ?? 'Please check your cart.'}`
+        : `Here is a fresh order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:\n\n- **Items:** ${(sc?.cart?.items ?? []).map((i) => `${i.name} x${i.quantity} (Rs ${i.line_total})`).join(', ')}\n- **Total:** Rs ${sc?.total ?? ''}\n- **ETA:** ${sc?.cart?.eta_minutes ?? ''} minutes\n- **Delivery Address:** ${sc?.delivery_address?.address_line ?? user.addressLine}\n\nPlease reply **"yes"** to place the order.`;
+
+      await db.insert(messages).values({
+        conversationId: convId,
+        role: 'assistant',
+        parts: { role: 'assistant', content: reply },
+      });
+      const stream = createUIMessageStream({
+        execute: ({ writer }) => {
+          writer.write({
+            type: 'tool-input-available',
+            toolCallId: previewCallId,
+            toolName: 'preview_order',
+            input: previewInput,
+          });
+          writer.write({
+            type: 'tool-output-available',
+            toolCallId: previewCallId,
+            output: previewResult,
+          });
+          writeFixedText(writer, reply);
+        },
+      });
+      await pipeUIMessageStreamToResponse({
+        response: res,
+        stream,
+        headers: { 'x-conversation-id': convId },
+      });
+      await cleanup();
+      return;
+    }
+
+    // 8. "make it two" on empty cart -> store pending_quantity=2 for next dish only
     if (/^\s*make\s+it\s+(?:two|2)\s*[.!?]*$/i.test(userMessage) && cart.items.length === 0) {
       await voidOpenConfirmations(db, user.id);
       storedConstraints = {
