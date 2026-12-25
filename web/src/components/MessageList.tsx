@@ -1,4 +1,5 @@
 import { isTextUIPart, type UIMessage } from 'ai';
+import { SafeMarkdown } from './SafeMarkdown';
 import { ToolTrace } from './ToolTrace';
 
 export function MessageList({ messages }: { messages: UIMessage[] }) {
@@ -27,7 +28,7 @@ export function MessageList({ messages }: { messages: UIMessage[] }) {
                   : 'bg-white border border-stone-200 text-stone-900'
               }`}
             >
-              <div>{text}</div>
+              {isUser ? <div>{text}</div> : <SafeMarkdown text={text} />}
               {!isUser && <ToolTrace parts={m.parts} />}
             </div>
           </div>

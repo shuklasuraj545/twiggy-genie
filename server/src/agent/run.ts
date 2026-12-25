@@ -43,9 +43,30 @@ export function sliceRecentMessages(rows: StoredMessageRow[], maxCount = 20): Mo
   return modelMsgs.slice(startIdx);
 }
 
+const ATTRIBUTE_ONLY_QUERY_RE = /^(?:spicy|hot|mild|light|veg|vegetarian|jain|nonveg|non-veg)$/i;
+
+export function sanitizeSearchArgs(
+  args: Record<string, unknown>,
+  userMessage: string,
+): Record<string, unknown> {
+  const next = { ...args };
+  if (typeof next.query === 'string' && ATTRIBUTE_ONLY_QUERY_RE.test(next.query.trim())) {
+    delete next.query;
+  }
+  const wantsSpicy =
+    /\bspicy\b/i.test(userMessage) &&
+    !/\b(?:less\s+spicy|mild|level\s*3|spice\s*3|3)\b/i.test(userMessage);
+  if (wantsSpicy) {
+    const currentMin = typeof next.min_spice === 'number' ? next.min_spice : 0;
+    next.min_spice = Math.max(currentMin, 4);
+  }
+  return next;
+}
+
 function wrapMcpTools(
   rawTools: Record<string, Tool>,
   constraints: StoredConstraints,
+  userMessage: string,
   onToolError: () => void,
 ): Record<string, Tool> {
   const wrapped: Record<string, Tool> = {};
@@ -54,8 +75,12 @@ function wrapMcpTools(
     wrapped[name] = {
       ...tool,
       execute: async (input: unknown, options) => {
-        const args =
+        let args =
           input && typeof input === 'object' ? { ...(input as Record<string, unknown>) } : {};
+
+        if (name === 'search_restaurants') {
+          args = sanitizeSearchArgs(args, userMessage);
+        }
 
         // Server-enforced tightening: model can never loosen constraints.
         if (constraints.exclude_allergens?.length) {
@@ -337,7 +362,7 @@ export async function runGenieChat(params: {
 
     const recentMessages = sliceRecentMessages(historyRows, 20);
     let hadToolError = false;
-    const tools = wrapMcpTools(rawTools, storedConstraints, () => {
+    const tools = wrapMcpTools(rawTools, storedConstraints, userMessage, () => {
       hadToolError = true;
     });
     // Expose all tools except place_order to the model? No, keep place_order or let schema/domain block it;

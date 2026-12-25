@@ -4,6 +4,7 @@ import {
   extractConstraints,
   mergeConversationConstraints,
 } from '../src/agent/constraints.js';
+import { sanitizeSearchArgs } from '../src/agent/run.js';
 
 describe('constraint extraction and merging', () => {
   it('extracts constraints accurately across all 13 intent texts', () => {
@@ -129,5 +130,24 @@ describe('constraint extraction and merging', () => {
       exclude_allergens: ['peanut'],
       require_diet: 'veg',
     });
+  });
+
+  it('strips attribute-only query words like "spicy" and enforces min_spice=4', () => {
+    const cleaned = sanitizeSearchArgs(
+      { query: 'spicy', max_price: 300 },
+      'order something spicy under 300, no peanuts',
+    );
+    expect(cleaned.query).toBeUndefined();
+    expect(cleaned.min_spice).toBe(4);
+    expect(cleaned.max_price).toBe(300);
+
+    // Keeps real dish/restaurant queries intact
+    const realQuery = sanitizeSearchArgs({ query: 'paneer biryani' }, 'order paneer biryani');
+    expect(realQuery.query).toBe('paneer biryani');
+    expect(realQuery.min_spice).toBeUndefined();
+
+    // Allows level 3 if user explicitly asks for level 3 / mild
+    const level3 = sanitizeSearchArgs({ min_spice: 3 }, 'try spice level 3');
+    expect(level3.min_spice).toBe(3);
   });
 });

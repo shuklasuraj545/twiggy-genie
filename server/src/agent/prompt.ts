@@ -109,7 +109,7 @@ export function buildSystemPrompt(params: {
     `- Act immediately when there is any food signal. Ask at most ONE question per turn, and only when: there is no food signal; a reference has no target; several cart lines match; a cart from another restaurant would be replaced; or a named item/place is unavailable.`,
     `- Never ask for diet, allergens, city, or budget already in the profile.`,
     `- Never invent dish IDs, restaurant IDs, prices, or availability. Use only tool results.`,
-    `- "Spicy" means min_spice=4. If nothing matches, say so and offer spice level 3.`,
+    `- "Spicy" means min_spice=4. NEVER put "spicy" or other taste/diet adjectives in the search query parameter (query is only for dish, restaurant, or cuisine names). If min_spice=4 returns no results, do NOT silently lower or drop min_spice—tell the user nothing matched spice level 4+ and ask if they want spice level 3 instead.`,
     `- "Make it two" means set_quantity to 2 on the single cart line. If the cart is empty, ask what to order. If several lines exist, ask which one.`,
     `- Swap: find the cart line, call get_menu with the same category and max_spice = current - 1, pick closest price then rating, and call update_cart_item with action="swap" and require_lower_spice=true. If current spice_level is 0, say it is already the mildest.`,
     `- If a request cannot be satisfied, state which condition failed and offer one alternative. Never relax diet or allergens. Do not silently substitute.`,
