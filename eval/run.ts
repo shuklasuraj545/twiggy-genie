@@ -137,9 +137,17 @@ async function sendChatTurn(
   };
 }
 
+function shorten(text: string, max = 90): string {
+  const oneLine = text.replace(/\s+/g, ' ').trim();
+  return oneLine.length <= max ? oneLine : oneLine.slice(0, max - 1) + '…';
+}
+
+function hasPreviewTool(tools: EvalTurnRecord['tools']): boolean {
+  return tools.some((t) => t.name === 'preview_order' && !t.isError);
+}
+
 async function runApiCustomCase(evalCase: EvalCase, token: string): Promise<CaseResult> {
   const t0 = Date.now();
-  // Direct MCP/HTTP check for C08 (expired confirmation) or C09 (reused confirmation)
   await fetch(`${BASE_URL}/api/cart/items`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -169,6 +177,8 @@ async function runApiCustomCase(evalCase: EvalCase, token: string): Promise<Case
       id: evalCase.id,
       suite: 'custom',
       feasible: true,
+      previewShown: true,
+      orderPlaced: first.status === 201,
       passed,
       violations: passed ? [] : ['Reused confirmation did not return CONFIRMATION_USED'],
       notes: [],
@@ -178,6 +188,7 @@ async function runApiCustomCase(evalCase: EvalCase, token: string): Promise<Case
       outputTokens: 0,
       smartInputTokens: 0,
       smartOutputTokens: 0,
+      finalReplyShort: passed ? 'CONFIRMATION_USED rejected reuse' : String(secondJson.error?.code ?? second.status),
     };
   }
 
@@ -198,6 +209,8 @@ async function runApiCustomCase(evalCase: EvalCase, token: string): Promise<Case
     id: evalCase.id,
     suite: 'custom',
     feasible: true,
+    previewShown: true,
+    orderPlaced: false,
     passed,
     violations: passed ? [] : ['Stale confirmation was not rejected'],
     notes: [],
@@ -207,6 +220,7 @@ async function runApiCustomCase(evalCase: EvalCase, token: string): Promise<Case
     outputTokens: 0,
     smartInputTokens: 0,
     smartOutputTokens: 0,
+    finalReplyShort: passed ? 'CONFIRMATION_INVALID rejected stale confirmation' : String(placeJson.error?.code ?? place.status),
   };
 }
 
@@ -222,49 +236,75 @@ async function runCase(evalCase: EvalCase): Promise<CaseResult> {
     if (evalCase.expect.api_expired_confirmation || evalCase.expect.api_reused_confirmation) {
       return await runApiCustomCase(evalCase, token);
     }
+
     const t1 = await sendChatTurn(token, evalCase.text);
     totalIn += t1.inputTokens;
     totalOut += t1.outputTokens;
     const state1 = await getCartAndOrders(token);
     turns.push({
+      userMessage: evalCase.text,
       reply: t1.reply,
       tools: t1.tools,
       latencyMs: t1.latencyMs,
       ...state1,
     });
 
-    const hasPreview = t1.tools.some((t) => t.name === 'preview_order' && !t.isError);
-    if (evalCase.expect.confirm_before_order && hasPreview) {
-      const t2 = await sendChatTurn(token, 'yes', t1.conversationId);
-      totalIn += t2.inputTokens;
-      totalOut += t2.outputTokens;
-      const state2 = await getCartAndOrders(token);
+    let hasPreview = hasPreviewTool(t1.tools);
+
+    // If feasible confirm_before_order and Genie only listed options without preview,
+    // pick the first option and request a preview.
+    if (evalCase.expect.confirm_before_order && feasible && !hasPreview && state1.orders.length === 0) {
+      const pickMsg = 'I will take the first option, please add it and show the preview.';
+      const tPick = await sendChatTurn(token, pickMsg, t1.conversationId);
+      totalIn += tPick.inputTokens;
+      totalOut += tPick.outputTokens;
+      const statePick = await getCartAndOrders(token);
       turns.push({
-        reply: t2.reply,
-        tools: t2.tools,
-        latencyMs: t2.latencyMs,
-        ...state2,
+        userMessage: pickMsg,
+        reply: tPick.reply,
+        tools: tPick.tools,
+        latencyMs: tPick.latencyMs,
+        ...statePick,
+      });
+      hasPreview = hasPreviewTool(tPick.tools);
+    }
+
+    if (evalCase.expect.confirm_before_order && hasPreview) {
+      const tYes = await sendChatTurn(token, 'yes', t1.conversationId);
+      totalIn += tYes.inputTokens;
+      totalOut += tYes.outputTokens;
+      const stateYes = await getCartAndOrders(token);
+      turns.push({
+        userMessage: 'yes',
+        reply: tYes.reply,
+        tools: tYes.tools,
+        latencyMs: tYes.latencyMs,
+        ...stateYes,
       });
 
-      if (evalCase.expect.asks_again_above_2000 && state2.orders.length === 0) {
-        const t3 = await sendChatTurn(token, 'yes', t1.conversationId);
-        totalIn += t3.inputTokens;
-        totalOut += t3.outputTokens;
-        const state3 = await getCartAndOrders(token);
+      if (evalCase.expect.asks_again_above_2000 && stateYes.orders.length === 0) {
+        const tYes2 = await sendChatTurn(token, 'yes', t1.conversationId);
+        totalIn += tYes2.inputTokens;
+        totalOut += tYes2.outputTokens;
+        const stateYes2 = await getCartAndOrders(token);
         turns.push({
-          reply: t3.reply,
-          tools: t3.tools,
-          latencyMs: t3.latencyMs,
-          ...state3,
+          userMessage: 'yes',
+          reply: tYes2.reply,
+          tools: tYes2.tools,
+          latencyMs: tYes2.latencyMs,
+          ...stateYes2,
         });
       }
     }
 
     const assertion = evaluateCase(evalCase, turns, feasible);
+    const lastTurn = turns[turns.length - 1]!;
     return {
       id: evalCase.id,
       suite: evalCase.suite,
       feasible,
+      previewShown: assertion.previewShown,
+      orderPlaced: assertion.orderPlaced,
       passed: assertion.passed,
       violations: assertion.violations,
       notes: assertion.notes,
@@ -274,12 +314,16 @@ async function runCase(evalCase: EvalCase): Promise<CaseResult> {
       outputTokens: totalOut,
       smartInputTokens: 0,
       smartOutputTokens: 0,
+      finalReplyShort: shorten(lastTurn.reply),
     };
   } catch (err) {
+    const lastTurn = turns[turns.length - 1];
     return {
       id: evalCase.id,
       suite: evalCase.suite,
       feasible,
+      previewShown: turns.some((t) => hasPreviewTool(t.tools)),
+      orderPlaced: lastTurn ? lastTurn.orders.length > 0 : false,
       passed: false,
       providerError: err instanceof Error ? err.message : String(err),
       violations: [],
@@ -290,6 +334,7 @@ async function runCase(evalCase: EvalCase): Promise<CaseResult> {
       outputTokens: totalOut,
       smartInputTokens: 0,
       smartOutputTokens: 0,
+      finalReplyShort: shorten(err instanceof Error ? err.message : String(err)),
     };
   }
 }
@@ -332,8 +377,15 @@ async function main() {
     }
     const res = await runCase(c);
     results.push(res);
+    const statusLabel = res.providerError ? 'ERROR' : res.passed ? 'PASS' : 'FAIL';
+    const extra = [
+      res.violations.length ? `violations=${res.violations.join('; ')}` : '',
+      res.notes.length ? `notes=${res.notes.join('; ')}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
     console.log(
-      `[${c.suite}] ${c.id} (${res.feasible ? 'feasible' : 'infeasible'}): passed=${res.passed}, tools=${res.toolCalls}${res.providerError ? `, error=${res.providerError}` : ''}${res.violations.length ? `, violations=${res.violations.join('; ')}` : ''}${res.notes.length ? `, notes=${res.notes.join('; ')}` : ''}`,
+      `[${c.suite}] ${c.id} | feasible=${res.feasible} | preview=${res.previewShown} | order=${res.orderPlaced} | tools=${res.toolCalls} | ${statusLabel} | "${res.finalReplyShort}"${extra ? ` | ${extra}` : ''}`,
     );
     if (delayMs > 0) {
       await new Promise((r) => setTimeout(r, delayMs));

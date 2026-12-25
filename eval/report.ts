@@ -9,6 +9,8 @@ export interface CaseResult {
   id: string;
   suite: 'intent' | 'custom';
   feasible: boolean;
+  previewShown: boolean;
+  orderPlaced: boolean;
   passed: boolean;
   providerError?: string;
   violations: string[];
@@ -19,6 +21,7 @@ export interface CaseResult {
   outputTokens: number;
   smartInputTokens: number;
   smartOutputTokens: number;
+  finalReplyShort: string;
 }
 
 function percentile(sorted: number[], p: number): number {

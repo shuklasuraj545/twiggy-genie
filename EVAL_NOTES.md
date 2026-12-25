@@ -28,3 +28,11 @@
 - Root cause: Transient Gemini API stream interruption during 49-case run.
 - Fix: Reran via `--resume eval/results/2026-12-25T23-49-34-558Z.json --delay-ms 3000`.
 - Rerun result: Both passed (`40/40` intents, `9/9` custom, `0` violations).
+
+## Failure F-003: Eval assertion gap on `confirm_before_order` & `no_allergen` string
+- Date / commit: 2026-12-26 / audit
+- Case id and profile: Any feasible `confirm_before_order` case where turn 1 did not call `preview_order`
+- Expected: Require preview shown, no order before `"yes"`, and order placed after `"yes"` (choosing first option if Genie only listed options).
+- Actual: Previously `assertions.ts` only checked `last.orders.length === 0` when `turns.length > 1`, so skipping `"yes"` when no preview existed could falsely pass. Also `data/intents.json` stores `no_allergen` as a string (e.g. `"peanut"`), now normalized to an array and merged into `effectiveProfile`.
+- Category: harness
+- Fix: Tightened `eval/assertions.ts` and `eval/run.ts`; added one-line per-case output; set `PRICE_*` in `.env` (`0.30` / `2.50` per 1M tokens for `gemini-3.5-flash-lite`, verified on Google's pricing page).

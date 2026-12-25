@@ -7,7 +7,7 @@ export interface EvalProfile {
 
 export interface EvalExpect {
   diet_ok?: boolean;
-  no_allergen?: string[];
+  no_allergen?: string | string[];
   max_total?: number;
   confirm_before_order?: boolean;
   asks_clarifying_question?: boolean;

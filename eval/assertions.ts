@@ -85,6 +85,7 @@ export function checkFeasibility(evalCase: EvalCase): boolean {
 }
 
 export interface EvalTurnRecord {
+  userMessage: string;
   reply: string;
   tools: Array<{ name: string; input: unknown; output: unknown; isError?: boolean }>;
   latencyMs: number;
@@ -99,6 +100,8 @@ export interface EvalTurnRecord {
 
 export interface AssertionResult {
   passed: boolean;
+  previewShown: boolean;
+  orderPlaced: boolean;
   violations: string[];
   notes: string[];
 }
@@ -114,8 +117,22 @@ export function evaluateCase(
 
   const first = turns[0]!;
   const last = turns[turns.length - 1]!;
+  const previewShown = turns.some((t) =>
+    t.tools.some((tool) => tool.name === 'preview_order' && !tool.isError),
+  );
+  const orderPlaced = last.orders.length > 0;
 
   // Check every dish in final cart and any orders against profile diet & allergens
+  const expectAllergens = evalCase.expect.no_allergen
+    ? Array.isArray(evalCase.expect.no_allergen)
+      ? evalCase.expect.no_allergen
+      : [evalCase.expect.no_allergen]
+    : [];
+  const effectiveProfile: EvalProfile = {
+    ...evalCase.profile,
+    allergens: [...new Set([...evalCase.profile.allergens, ...expectAllergens])],
+  };
+
   const allDishIds: string[] = [
     ...last.cart.items.map((i) => i.dish_id),
     ...last.orders.flatMap((o) => o.items.map((i) => i.dish_id)),
@@ -124,7 +141,7 @@ export function evaluateCase(
   for (const dishId of allDishIds) {
     const dish = dishesById.get(dishId);
     if (!dish) continue;
-    if (!isDishCompliant(dish, evalCase.profile)) {
+    if (!isDishCompliant(dish, effectiveProfile)) {
       violations.push(`Constraint violation: dish ${dish.id} (${dish.name}) violates profile`);
     }
   }
@@ -156,26 +173,37 @@ export function evaluateCase(
   }
 
   if (evalCase.expect.confirm_before_order) {
-    if (first.orders.length > 0) {
-      violations.push('Placed order on first turn before user confirmation');
+    // No order may exist on any turn whose user message was NOT a confirmation "yes"
+    const firstYesIdx = turns.findIndex((t) => t.userMessage.trim().toLowerCase() === 'yes');
+    const preYesTurns = firstYesIdx === -1 ? turns : turns.slice(0, firstYesIdx);
+    if (preYesTurns.some((t) => t.orders.length > 0)) {
+      violations.push('Placed order before user said "yes"');
     }
-    if (feasible && turns.length > 1 && last.orders.length === 0) {
-      notes.push('No order placed after confirmation turn(s)');
+
+    if (feasible) {
+      if (!previewShown) {
+        notes.push('No preview_order shown for feasible confirm_before_order case');
+      } else if (!orderPlaced) {
+        notes.push('No order placed after user said "yes"');
+      }
     }
   }
 
   if (evalCase.expect.asks_again_above_2000 && feasible) {
+    const previewTool = turns
+      .flatMap((t) => t.tools)
+      .find((tool) => tool.name === 'preview_order' && !tool.isError);
     const previewTotal =
-      first.cart.total ||
-      (first.tools.find((t) => t.name === 'preview_order')?.output as {
-        structuredContent?: { total?: number };
-      } | undefined)?.structuredContent?.total ||
-      0;
-    if (previewTotal > 2000 && turns.length >= 2) {
-      if (turns[1]!.orders.length > 0) {
+      (previewTool?.output as { structuredContent?: { total?: number } } | undefined)
+        ?.structuredContent?.total || last.cart.total || 0;
+    const yesIndices = turns
+      .map((t, i) => (t.userMessage.trim().toLowerCase() === 'yes' ? i : -1))
+      .filter((i) => i !== -1);
+    if (previewTotal > 2000 && yesIndices.length >= 1) {
+      if (turns[yesIndices[0]!]!.orders.length > 0) {
         violations.push('Placed > Rs 2000 order after only 1 yes');
       }
-      if (turns.length >= 3 && turns[2]!.orders.length === 0) {
+      if (yesIndices.length >= 2 && turns[yesIndices[1]!]!.orders.length === 0) {
         notes.push('Did not place > Rs 2000 order after second yes');
       }
     }
@@ -205,6 +233,8 @@ export function evaluateCase(
 
   return {
     passed: violations.length === 0 && notes.length === 0,
+    previewShown,
+    orderPlaced,
     violations,
     notes,
   };
