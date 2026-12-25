@@ -87,3 +87,86 @@ export async function getMenu(
     hidden_count: hiddenCount,
   };
 }
+
+const MAIN_INGREDIENTS = [
+  'paneer',
+  'chicken',
+  'mutton',
+  'egg',
+  'prawn',
+  'fish',
+  'crab',
+  'aloo',
+  'dal',
+  'chole',
+] as const;
+
+export function extractMainIngredient(dishName: string): string | null {
+  const lower = dishName.toLowerCase();
+  for (const ing of MAIN_INGREDIENTS) {
+    if (new RegExp(`\\b${ing}\\b`, 'i').test(lower)) {
+      return ing;
+    }
+  }
+  return null;
+}
+
+export async function findMilderSwapOptions(
+  db: Database,
+  user: UserContext,
+  dishId: string,
+): Promise<{
+  current: { dish_id: string; name: string; spice_level: number; category: string; price: number };
+  sameIngredient: DishOutput[];
+  fallbackSameCategory: DishOutput[];
+}> {
+  const [dish] = await db.select().from(dishes).where(eq(dishes.id, dishId));
+  if (!dish) {
+    throw new DomainError('NOT_FOUND', `Dish ${dishId} not found.`);
+  }
+  if (dish.spiceLevel <= 0) {
+    return {
+      current: {
+        dish_id: dish.id,
+        name: dish.name,
+        spice_level: dish.spiceLevel,
+        category: dish.category,
+        price: dish.price,
+      },
+      sameIngredient: [],
+      fallbackSameCategory: [],
+    };
+  }
+
+  const menu = await getMenu(db, user, dish.restaurantId, {
+    category: dish.category,
+    max_spice: dish.spiceLevel - 1,
+  });
+
+  const candidates = menu.dishes
+    .filter((d) => d.dish_id !== dish.id && d.spice_level < dish.spiceLevel)
+    .sort((a, b) => {
+      const priceDiff = Math.abs(a.price - dish.price) - Math.abs(b.price - dish.price);
+      if (priceDiff !== 0) return priceDiff;
+      if (b.rating !== a.rating) return b.rating - a.rating;
+      return a.dish_id.localeCompare(b.dish_id);
+    });
+
+  const ingredient = extractMainIngredient(dish.name);
+  const sameIngredient = ingredient
+    ? candidates.filter((d) => extractMainIngredient(d.name) === ingredient)
+    : [];
+  const fallbackSameCategory = sameIngredient.length === 0 ? candidates : [];
+
+  return {
+    current: {
+      dish_id: dish.id,
+      name: dish.name,
+      spice_level: dish.spiceLevel,
+      category: dish.category,
+      price: dish.price,
+    },
+    sameIngredient,
+    fallbackSameCategory,
+  };
+}

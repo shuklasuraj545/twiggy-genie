@@ -293,7 +293,7 @@ Order = { order_id, status, restaurant_name, items, total, eta_minutes, placed_a
 - After building a cart, call `preview_order`, show items, total, ETA, address, then ask for yes.
 - "Make it two" means set quantity to 2 on the single line. Empty cart: ask what to order. Several lines: ask which.
 - "Spicy" means `min_spice: 4`. If nothing matches, say so and offer level 3.
-- Swap: find the line, `get_menu` with the same category and `max_spice = current - 1`, pick closest price then rating, call `update_cart_item` with `require_lower_spice` ("less spicy" means strictly lower). Spice 0: say it is already the mildest.
+- Swap: find the line, `get_menu` with the same category and `max_spice = current - 1`. First look for a milder dish of the same main ingredient (e.g. paneer), pick closest price then rating, and call `update_cart_item` with `require_lower_spice` ("less spicy" means strictly lower). If none with the same main ingredient exists, say so, offer the best milder dish from the same restaurant and category, and ask before changing the cart. Never say no milder dish exists when one does. Spice 0: say it is already the mildest.
 - When offering something over a limit, ask the user to state a new limit. Never relax diet or allergies. Do not silently substitute.
 - If the unavailable request has a quantity, state the alternative's total for that quantity and whether it exceeds ₹2,000.
 - Answer allergy questions from listed data only and say it is not a kitchen guarantee.
@@ -505,6 +505,7 @@ For a local `http://` URL add `"--allow-http"` to args.
 | 2026-12-25 | 9 | Send last 20 messages per turn without splitting tool calls or dropping `providerOptions` | Bound context safely |
 | 2026-12-25 | 6 | Specific over-budget warning message in `preview_order` | Clearer user confirmation |
 | 2026-12-25 | 15 | `render.yaml` must set `plan: free` | Free tier deployment |
+| 2026-12-25 | 9 | Less-spicy swap checks same main ingredient first; if none, offers best milder dish in same restaurant & category and asks before changing cart | Avoid false "none exists" or silent ingredient switches |
 
 ## Appendix: `EVAL_NOTES.md` template
 

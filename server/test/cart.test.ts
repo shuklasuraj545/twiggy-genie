@@ -5,6 +5,7 @@ import { dishes, restaurants } from '../src/db/schema.js';
 import { addToCart, updateCartItem } from '../src/domain/cart.js';
 import { previewOrder } from '../src/domain/confirmation.js';
 import { DomainError } from '../src/domain/errors.js';
+import { findMilderSwapOptions, getMenu } from '../src/domain/menu.js';
 import { createTestUser, ensureSeeded } from './helpers.js';
 
 describe('cart rules', () => {
@@ -213,5 +214,19 @@ describe('cart rules', () => {
     await expect(previewOrder(conn.db, puneUser, 'external')).rejects.toMatchObject({
       code: 'WRONG_CITY',
     });
+  });
+
+  it('offers a spice 0 dish in the same category when Paneer Butter Masala (spice 1, R049) has no milder paneer dish', async () => {
+    const user = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'veg' });
+    // D1206 is Paneer Butter Masala (spice 1) at R049
+    const menuZero = await getMenu(conn.db, user, 'R049', { category: 'main', max_spice: 0 });
+    expect(menuZero.dishes.some((d) => d.spice_level === 0)).toBe(true);
+
+    const options = await findMilderSwapOptions(conn.db, user, 'D1206');
+    expect(options.current.spice_level).toBe(1);
+    expect(options.sameIngredient).toHaveLength(0);
+    expect(options.fallbackSameCategory.length).toBeGreaterThan(0);
+    expect(options.fallbackSameCategory[0]!.spice_level).toBe(0);
+    expect(options.fallbackSameCategory[0]!.dish_id).toBe('D1213');
   });
 });
