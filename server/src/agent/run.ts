@@ -235,7 +235,9 @@ export async function runGenieChat(params: {
 
   const abortController = new AbortController();
   res.on('close', () => {
-    abortController.abort();
+    if (!res.writableEnded) {
+      abortController.abort();
+    }
   });
 
   let mcpClient: Awaited<ReturnType<typeof createMCPClient>> | null = null;
@@ -882,27 +884,29 @@ export async function runGenieChat(params: {
           };
         },
         onFinish: async ({ response }) => {
-          for (const msg of response.messages) {
-            await db.insert(messages).values({
-              conversationId: convId!,
-              role: msg.role,
-              parts: msg,
-            });
+          try {
+            for (const msg of response.messages) {
+              await db.insert(messages).values({
+                conversationId: convId!,
+                role: msg.role,
+                parts: msg,
+              });
+            }
+            if (!latestPreviewConfId) {
+              await voidOpenConfirmations(db, user.id);
+            }
+            const updatedConstraints: StoredConstraints = {
+              ...storedConstraints,
+              awaiting_confirmation_id: latestPreviewConfId,
+              pending_quantity: undefined,
+            };
+            await db
+              .update(conversations)
+              .set({ constraints: updatedConstraints })
+              .where(eq(conversations.id, convId!));
+          } catch {
+            // Avoid unhandled rejection if client disconnected mid-turn
           }
-          // If this turn did NOT produce a new preview_order, void any open confirmation
-          // so "yes" on the next turn can never place an old preview after another question.
-          if (!latestPreviewConfId) {
-            await voidOpenConfirmations(db, user.id);
-          }
-          const updatedConstraints: StoredConstraints = {
-            ...storedConstraints,
-            awaiting_confirmation_id: latestPreviewConfId,
-            pending_quantity: undefined,
-          };
-          await db
-            .update(conversations)
-            .set({ constraints: updatedConstraints })
-            .where(eq(conversations.id, convId!));
         },
       });
     };
@@ -913,7 +917,12 @@ export async function runGenieChat(params: {
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
             const result = await runWithModel(false);
-            writer.merge(result.toUIMessageStream());
+            writer.merge(
+              result.toUIMessageStream({
+                messageMetadata: ({ part }) =>
+                  part.type === 'finish' ? { usage: part.totalUsage } : undefined,
+              }),
+            );
             await result.consumeStream();
             return;
           } catch (err) {
@@ -926,7 +935,12 @@ export async function runGenieChat(params: {
         const fallback = getOpenRouterFallbackModel();
         if (fallback) {
           const result = await runWithModel(true);
-          writer.merge(result.toUIMessageStream());
+          writer.merge(
+            result.toUIMessageStream({
+              messageMetadata: ({ part }) =>
+                part.type === 'finish' ? { usage: part.totalUsage } : undefined,
+            }),
+          );
           await result.consumeStream();
           return;
         }

@@ -13,6 +13,7 @@
     "start": "npm --workspace=server run start",
     "typecheck": "npm --workspace=server run typecheck && npm --workspace=web run typecheck",
     "test": "npm --workspace=server run test",
+    "eval": "tsx eval/run.ts",
     "db:generate": "npm --workspace=server run db:generate",
     "db:migrate": "npm --workspace=server run db:migrate",
     "db:seed": "npm --workspace=server run db:seed"

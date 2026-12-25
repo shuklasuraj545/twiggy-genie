@@ -135,5 +135,5 @@ PROBLEM.md, stop and tell me.
 - [x] Gate 2: Guardrails and commerce
 - [x] Gate 3: MCP and first deploy
 - [x] Gate 4: Genie
-- [ ] Gate 5: Evals
+- [x] Gate 5: Evals
 - [ ] Gate 6: Polish, bonuses, release
