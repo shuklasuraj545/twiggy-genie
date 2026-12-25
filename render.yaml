@@ -3,6 +3,7 @@ services:
     name: twiggy-genie
     runtime: node
     plan: free
+    region: singapore
     buildCommand: npm ci --include=dev && npm run build && npm run db:migrate
     startCommand: npm start
     healthCheckPath: /api/health
