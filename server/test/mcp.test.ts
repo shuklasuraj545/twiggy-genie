@@ -73,6 +73,21 @@ describe('MCP server and tools', () => {
         'view_cart',
       ]);
 
+      // Ensure no schema in tools/list uses array "type" (e.g. ["number", "null"])
+      const hasTypeArray = (node: unknown): boolean => {
+        if (Array.isArray(node)) return node.some(hasTypeArray);
+        if (!node || typeof node !== 'object') return false;
+        for (const [k, v] of Object.entries(node)) {
+          if (k === 'type' && Array.isArray(v)) return true;
+          if (hasTypeArray(v)) return true;
+        }
+        return false;
+      };
+      for (const tool of listed.tools) {
+        expect(hasTypeArray(tool.inputSchema)).toBe(false);
+        expect(hasTypeArray(tool.outputSchema)).toBe(false);
+      }
+
       const searchRes = await client.callTool({
         name: 'search_restaurants',
         arguments: { limit: 5 },

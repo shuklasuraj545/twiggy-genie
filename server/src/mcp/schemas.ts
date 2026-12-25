@@ -1,5 +1,29 @@
+import { fromJsonSchema, type StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { DIETS } from '../domain/diet.js';
+
+function rewriteTypeArrays(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map(rewriteTypeArrays);
+  }
+  if (!node || typeof node !== 'object') {
+    return node;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node)) {
+    if (k === 'type' && Array.isArray(v)) {
+      out.anyOf = v.map((t) => ({ type: t }));
+    } else {
+      out[k] = rewriteTypeArrays(v);
+    }
+  }
+  return out;
+}
+
+export function toPortableSchema<T extends z.ZodType>(schema: T): StandardSchemaWithJSON<z.infer<T>> {
+  const jsonSchema = rewriteTypeArrays(z.toJSONSchema(schema)) as Record<string, unknown>;
+  return fromJsonSchema<z.infer<T>>(jsonSchema);
+}
 
 export const dietSchema = z.enum(DIETS);
 
