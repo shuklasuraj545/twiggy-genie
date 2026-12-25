@@ -4,7 +4,9 @@ import {
   extractConstraints,
   mergeConversationConstraints,
 } from '../src/agent/constraints.js';
-import { sanitizeSearchArgs } from '../src/agent/run.js';
+import { buildSystemPrompt } from '../src/agent/prompt.js';
+import { filterToolsForUserMessage, sanitizeSearchArgs } from '../src/agent/run.js';
+import { emptyCart } from '../src/domain/cart.js';
 
 describe('constraint extraction and merging', () => {
   it('extracts constraints accurately across all 13 intent texts', () => {
@@ -153,5 +155,51 @@ describe('constraint extraction and merging', () => {
     // Allows level 3 if user explicitly asks for level 3 / mild
     const level3 = sanitizeSearchArgs({ min_spice: 3 }, 'try spice level 3');
     expect(level3.min_spice).toBe(3);
+  });
+
+  it('lists up to 5 options in prompt and restricts compare requests to read-only tools', () => {
+    const prompt = buildSystemPrompt({
+      user: {
+        id: 'u1',
+        city: 'Bengaluru',
+        addressLine: 'Test',
+        lat: 12.96,
+        lng: 77.58,
+        diet: 'veg',
+        allergens: [],
+        budget: 500,
+      },
+      constraints: {},
+      cart: emptyCart(),
+      mealTime: 'dinner',
+      weather: null,
+      pastOrdersHint: null,
+    });
+    expect(prompt).toContain('up to 5');
+    expect(prompt).not.toContain('up to 3');
+    expect(prompt).toContain('compare X and Y');
+
+    const fakeTool = {} as never;
+    const allTools = {
+      search_restaurants: fakeTool,
+      get_menu: fakeTool,
+      view_cart: fakeTool,
+      track_order: fakeTool,
+      add_to_cart: fakeTool,
+      update_cart_item: fakeTool,
+      preview_order: fakeTool,
+      place_order: fakeTool,
+      cancel_order: fakeTool,
+    };
+    const compareTools = filterToolsForUserMessage(
+      allTools,
+      'compare Kadai Paneer and Dal Makhani',
+    );
+    expect(Object.keys(compareTools).sort()).toEqual([
+      'get_menu',
+      'search_restaurants',
+      'track_order',
+      'view_cart',
+    ]);
   });
 });

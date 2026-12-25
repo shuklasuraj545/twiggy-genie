@@ -40,8 +40,22 @@ function renderInline(text: string): ReactNode[] {
   return nodes;
 }
 
+function parseTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((cell) => cell.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+  const cells = parseTableRow(line);
+  return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
 /**
- * Renders limited markdown (bold, italic, inline code, bullet/numbered lists, paragraphs)
+ * Renders limited markdown (bold, italic, inline code, tables, bullet/numbered lists, paragraphs)
  * purely via React nodes (no dangerouslySetInnerHTML), so any raw HTML is safely escaped.
  */
 export function SafeMarkdown({ text }: { text: string }) {
@@ -51,6 +65,45 @@ export function SafeMarkdown({ text }: { text: string }) {
     <div className="space-y-2">
       {blocks.map((block, bIdx) => {
         const lines = block.split('\n').filter((l) => l.length > 0);
+        const isTable =
+          lines.length >= 2 &&
+          lines[0]!.includes('|') &&
+          isTableSeparator(lines[1]!);
+
+        if (isTable) {
+          const headers = parseTableRow(lines[0]!);
+          const rows = lines.slice(2).map(parseTableRow);
+          return (
+            <div key={bIdx} className="overflow-x-auto">
+              <table className="min-w-full border-collapse text-xs border border-stone-200">
+                <thead>
+                  <tr className="bg-stone-100">
+                    {headers.map((h, hIdx) => (
+                      <th
+                        key={hIdx}
+                        className="border border-stone-200 px-2 py-1 text-left font-semibold text-stone-800"
+                      >
+                        {renderInline(h)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row, rIdx) => (
+                    <tr key={rIdx} className="odd:bg-white even:bg-stone-50/50">
+                      {headers.map((_, cIdx) => (
+                        <td key={cIdx} className="border border-stone-200 px-2 py-1 text-stone-700">
+                          {renderInline(row[cIdx] ?? '')}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
         const isBulletList = lines.length > 0 && lines.every((l) => /^\s*[-*]\s+/.test(l));
         const isOrderedList = lines.length > 0 && lines.every((l) => /^\s*\d+\.\s+/.test(l));
 

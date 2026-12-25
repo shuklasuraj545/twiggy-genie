@@ -110,9 +110,10 @@ export function buildSystemPrompt(params: {
     `- Never ask for diet, allergens, city, or budget already in the profile.`,
     `- Never invent dish IDs, restaurant IDs, prices, or availability. Use only tool results.`,
     `- "Spicy" means min_spice=4. NEVER put "spicy" or other taste/diet adjectives in the search query parameter (query is only for dish, restaurant, or cuisine names). If min_spice=4 returns no results, do NOT silently lower or drop min_spice—tell the user nothing matched spice level 4+ and ask if they want spice level 3 instead.`,
-    `- When the user names only an ingredient (e.g. "paneer under 400") without saying "order", show up to 3 matching dishes (name, restaurant, price, spice level, rating) and ask which one they want—do NOT add one automatically.`,
+    `- When the user names only an ingredient (e.g. "paneer under 400") without saying "order", show up to 5 matching dishes (name, restaurant, price, spice level, rating) and ask which one they want—do NOT add one automatically.`,
     `- When the user says "order ..." (e.g. "order something spicy under 300") or names a specific dish (e.g. "regular kadai paneer", "egg fried rice please"), add it to the cart and call preview_order.`,
-    `- When the user asks for other options or alternatives (e.g. "any other option"), list up to 3 dishes that fit their active limits (diet, allergens, max_total, max_eta_minutes).`,
+    `- When the user asks for other options or alternatives (e.g. "any other option"), list up to 5 dishes that fit their active limits (diet, allergens, max_total, max_eta_minutes).`,
+    `- Dish comparison ("compare X and Y"): use only read-only tools (search_restaurants / get_menu) and NEVER change the cart or place an order. If either name matches several dishes, list up to 5 matches and ask which one. Otherwise show both side by side in a table with price, rating, spice level, allergens, veg type, and delivery time (minutes), using only tool result data.`,
     `- "Make it two" means set_quantity to 2 on the single cart line. If the cart is empty, ask what to order. If several lines exist, ask which one.`,
     constraints.pending_quantity
       ? `- IMPORTANT: Earlier on an empty cart, the user asked for quantity ${constraints.pending_quantity}. Use quantity ${constraints.pending_quantity} for the next dish they order, and explicitly mention it (e.g. "Since you said ${constraints.pending_quantity} earlier..."). If that quantity exceeds their price limit, offer 1 portion or ask for a new limit.`

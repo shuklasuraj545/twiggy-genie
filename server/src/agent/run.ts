@@ -64,6 +64,29 @@ export function sanitizeSearchArgs(
   return next;
 }
 
+const READ_ONLY_COMPARE_TOOLS = new Set([
+  'search_restaurants',
+  'get_menu',
+  'view_cart',
+  'track_order',
+]);
+
+export function filterToolsForUserMessage(
+  tools: Record<string, Tool>,
+  userMessage: string,
+): Record<string, Tool> {
+  if (!/\bcompare\b/i.test(userMessage)) {
+    return tools;
+  }
+  const filtered: Record<string, Tool> = {};
+  for (const [name, tool] of Object.entries(tools)) {
+    if (READ_ONLY_COMPARE_TOOLS.has(name)) {
+      filtered[name] = tool;
+    }
+  }
+  return filtered;
+}
+
 function wrapMcpTools(
   rawTools: Record<string, Tool>,
   constraints: StoredConstraints,
@@ -805,9 +828,10 @@ export async function runGenieChat(params: {
 
     const recentMessages = sliceRecentMessages(historyRows, 20);
     let hadToolError = false;
-    const tools = wrapMcpTools(rawTools, storedConstraints, userMessage, () => {
+    const wrappedTools = wrapMcpTools(rawTools, storedConstraints, userMessage, () => {
       hadToolError = true;
     });
+    const tools = filterToolsForUserMessage(wrappedTools, userMessage);
     // Expose all tools except place_order to the model? No, keep place_order or let schema/domain block it;
     // actually, removing place_order from model tools or keeping it blocked by AWAITING_APPROVAL both enforce it.
     // Domain already blocks genie place_order with AWAITING_APPROVAL!
