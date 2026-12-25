@@ -31,24 +31,57 @@ export interface Cart {
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-    ...init,
-  });
-  const data = (await res.json()) as T & { error?: { code: string; message: string } };
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+      ...init,
+    });
+  } catch {
+    throw new Error('Cannot reach the API server. Please make sure the backend is running.');
+  }
+
+  const text = await res.text();
+  let data: (T & { error?: { code: string; message: string } }) | null = null;
+  if (text) {
+    try {
+      data = JSON.parse(text) as T & { error?: { code: string; message: string } };
+    } catch {
+      // Non-JSON response (for example, Vite proxy error when backend is down)
+    }
+  }
+
   if (!res.ok) {
-    throw new Error(data.error?.message ?? `Request failed (${res.status})`);
+    if (data?.error?.message) {
+      throw new Error(data.error.message);
+    }
+    if (res.status >= 500) {
+      throw new Error('API server is down or unreachable (port 3000). Start it with npm run dev.');
+    }
+    throw new Error(`Request failed (${res.status})`);
+  }
+
+  if (!data) {
+    throw new Error('API server returned an empty response.');
   }
   return data;
 }
 
 export async function fetchMe(): Promise<UserProfile | null> {
-  const res = await fetch('/api/me', { credentials: 'include' });
+  let res: Response;
+  try {
+    res = await fetch('/api/me', { credentials: 'include' });
+  } catch {
+    throw new Error('API server is down or unreachable (port 3000). Start it with npm run dev.');
+  }
   if (res.status === 401) return null;
+  if (res.status >= 500) {
+    throw new Error('API server is down or unreachable (port 3000). Start it with npm run dev.');
+  }
   if (!res.ok) throw new Error('Failed to load profile');
   const data = (await res.json()) as { user: UserProfile };
   return data.user;

@@ -2,10 +2,16 @@ import { useState, type FormEvent } from 'react';
 import { loginEmail, type UserProfile } from '../api';
 import { DemoPresets } from '../components/DemoPresets';
 
-export function Login({ onAuth }: { onAuth: (user: UserProfile) => void }) {
+export function Login({
+  onAuth,
+  initialError,
+}: {
+  onAuth: (user: UserProfile) => void;
+  initialError?: string | null;
+}) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError ?? null);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -26,18 +32,23 @@ export function Login({ onAuth }: { onAuth: (user: UserProfile) => void }) {
           <p className="text-sm text-stone-500 mt-1">Sign in or pick a demo preset to start ordering.</p>
         </div>
 
+        {error && (
+          <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 p-2.5 rounded-lg">
+            {error}
+          </div>
+        )}
+
         <div className="space-y-2">
           <div className="text-xs font-semibold uppercase tracking-wide text-stone-500">
             Quick Demo Presets
           </div>
-          <DemoPresets onSuccess={onAuth} />
+          <DemoPresets onSuccess={onAuth} onError={(msg) => setError(msg)} />
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 border-t border-stone-200 pt-4">
           <div className="text-xs font-semibold uppercase tracking-wide text-stone-500">
             Account Login
           </div>
-          {error && <div className="text-xs text-red-600 bg-red-50 p-2 rounded">{error}</div>}
           <input
             type="email"
             required

@@ -5,11 +5,18 @@ import { Login } from './pages/Login';
 
 export function App() {
   const [user, setUser] = useState<UserProfile | null | undefined>(undefined);
+  const [serverError, setServerError] = useState<string | null>(null);
 
   useEffect(() => {
     void fetchMe()
-      .then(setUser)
-      .catch(() => setUser(null));
+      .then((u) => {
+        setServerError(null);
+        setUser(u);
+      })
+      .catch((err) => {
+        setServerError(err instanceof Error ? err.message : 'API server is unreachable.');
+        setUser(null);
+      });
   }, []);
 
   if (user === undefined) {
@@ -17,7 +24,7 @@ export function App() {
   }
 
   if (!user) {
-    return <Login onAuth={setUser} />;
+    return <Login onAuth={setUser} initialError={serverError} />;
   }
 
   return <Chat user={user} onLogout={() => setUser(null)} />;
