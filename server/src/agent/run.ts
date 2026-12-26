@@ -128,6 +128,77 @@ export function formatToolErrorMessage(rawText: string | undefined, fallback: st
   return trimmed;
 }
 
+export interface PreviewStructuredResult {
+  confirmation_id?: string;
+  total?: number;
+  requires_high_value_confirmation?: boolean;
+  cart?: {
+    restaurant?: { name: string } | null;
+    items?: Array<{ name: string; quantity: number; line_total: number }>;
+    eta_minutes?: number | null;
+  };
+  delivery_address?: { address_line: string };
+  warnings?: string[];
+}
+
+export function formatPreviewMessage(params: {
+  preview: PreviewStructuredResult;
+  profileBudget: number;
+  fallbackAddress: string;
+  heading?: string;
+}): string {
+  const { preview, profileBudget, fallbackAddress, heading } = params;
+  const restaurantName = preview.cart?.restaurant?.name ?? 'the restaurant';
+  const items = preview.cart?.items ?? [];
+  const itemsText =
+    items.length > 0
+      ? items.map((i) => `${i.name} x${i.quantity} (Rs ${i.line_total})`).join(', ')
+      : 'None';
+  const total = preview.total ?? 0;
+  const eta = preview.cart?.eta_minutes ?? '';
+  const address = preview.delivery_address?.address_line ?? fallbackAddress;
+
+  const isOverBudget = total > profileBudget;
+  const isHighValue = Boolean(preview.requires_high_value_confirmation) || total > 2000;
+
+  const nonBudgetWarnings = (preview.warnings ?? []).filter(
+    (w) => !/^Total Rs \d+ is over the user's budget of Rs \d+\./i.test(w),
+  );
+
+  const lines: string[] = [
+    heading ?? `Here is your order preview from **${restaurantName}**:`,
+    '',
+    `- **Items:** ${itemsText}`,
+    `- **Total:** Rs ${total}`,
+    `- **ETA:** ${eta} minutes`,
+    `- **Delivery Address:** ${address}`,
+  ];
+
+  const notes: string[] = [];
+  if (isOverBudget) {
+    notes.push(`Rs ${total} is above your usual budget of Rs ${profileBudget}.`);
+  }
+  if (nonBudgetWarnings.length > 0) {
+    notes.push(...nonBudgetWarnings);
+  }
+  if (notes.length > 0) {
+    lines.push('', `Note: ${notes.join(' ')}`);
+  }
+
+  if (isHighValue) {
+    lines.push(
+      '',
+      'Step 1 of 2: this order is above Rs 2,000. Two separate confirmations are required. Click Confirm or reply **"yes"** for Step 1 of 2.',
+    );
+  } else if (isOverBudget) {
+    lines.push('', 'Reply **"yes"** if you still want to order.');
+  } else {
+    lines.push('', 'Please reply **"yes"** to place the order.');
+  }
+
+  return lines.join('\n');
+}
+
 export function formatPreviewWarningForUser(warning: string): string {
   const match = warning.match(/^Total Rs (\d+) is over the user's budget of Rs (\d+)\./i);
   if (match?.[1] && match[2]) {
@@ -461,7 +532,12 @@ export async function runGenieChat(params: {
         const sc = prevObj.structuredContent;
         const reply = prevObj.isError
           ? `Swapped to **${pendingSwap.replacement_name}**, but could not preview the order: ${formatToolErrorMessage(prevObj.content?.[0]?.text, 'Please check your cart.')}`
-          : `Swapped to **${pendingSwap.replacement_name}**. Here is your updated order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:\n\n- **Items:** ${(sc?.cart?.items ?? []).map((i) => `${i.name} x${i.quantity} (Rs ${i.line_total})`).join(', ')}\n- **Total:** Rs ${sc?.total ?? ''}\n- **ETA:** ${sc?.cart?.eta_minutes ?? ''} minutes\n- **Delivery Address:** ${sc?.delivery_address?.address_line ?? user.addressLine}\n\nPlease reply **"yes"** to place the order.`;
+          : formatPreviewMessage({
+              preview: sc ?? {},
+              profileBudget: user.budget,
+              fallbackAddress: user.addressLine,
+              heading: `Swapped to **${pendingSwap.replacement_name}**. Here is your updated order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:`,
+            });
 
         await db.insert(messages).values({
           conversationId: convId,
@@ -706,7 +782,12 @@ export async function runGenieChat(params: {
       const sc = prevObj.structuredContent;
       const reply = prevObj.isError
         ? formatToolErrorMessage(prevObj.content?.[0]?.text, 'Could not preview the order. Please check your cart.')
-        : `Here is a fresh order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:\n\n- **Items:** ${(sc?.cart?.items ?? []).map((i) => `${i.name} x${i.quantity} (Rs ${i.line_total})`).join(', ')}\n- **Total:** Rs ${sc?.total ?? ''}\n- **ETA:** ${sc?.cart?.eta_minutes ?? ''} minutes\n- **Delivery Address:** ${sc?.delivery_address?.address_line ?? user.addressLine}\n\nPlease reply **"yes"** to place the order.`;
+        : formatPreviewMessage({
+            preview: sc ?? {},
+            profileBudget: user.budget,
+            fallbackAddress: user.addressLine,
+            heading: `Here is a fresh order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:`,
+          });
 
       await db.insert(messages).values({
         conversationId: convId,
@@ -804,17 +885,14 @@ export async function runGenieChat(params: {
       const limitPrefix = extracted.clear_max_total
         ? 'Updated your price limit to **no limit**.'
         : `Updated your price limit to **Rs ${extracted.max_total}**.`;
-      const warningsText =
-        sc?.warnings && sc.warnings.length > 0
-          ? `\n\nNote: ${sc.warnings.map(formatPreviewWarningForUser).join(' ')}`
-          : '';
-      const hasBudgetWarning =
-        sc?.warnings?.some((w) => /^Total Rs \d+ is over the user's budget of Rs \d+\./i.test(w)) ??
-        false;
-      const closingPrompt = hasBudgetWarning ? '' : '\n\nPlease reply **"yes"** to place the order.';
       const reply = prevObj.isError
         ? `${limitPrefix} ${formatToolErrorMessage(prevObj.content?.[0]?.text, 'Could not preview the order. Please check your cart.')}`
-        : `${limitPrefix} Here is a fresh order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:\n\n- **Items:** ${(sc?.cart?.items ?? []).map((i) => `${i.name} x${i.quantity} (Rs ${i.line_total})`).join(', ')}\n- **Total:** Rs ${sc?.total ?? ''}\n- **ETA:** ${sc?.cart?.eta_minutes ?? ''} minutes\n- **Delivery Address:** ${sc?.delivery_address?.address_line ?? user.addressLine}${warningsText}${closingPrompt}`;
+        : formatPreviewMessage({
+            preview: sc ?? {},
+            profileBudget: user.budget,
+            fallbackAddress: user.addressLine,
+            heading: `${limitPrefix} Here is a fresh order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:`,
+          });
 
       await db.insert(messages).values({
         conversationId: convId,
@@ -1052,6 +1130,7 @@ export async function runGenieChat(params: {
 
     // Tag new confirmations created in this conversation with conversationId
     let latestPreviewConfId: string | undefined;
+    let latestPreviewResult: PreviewStructuredResult | undefined;
     const origPreview = tools['preview_order'];
     if (origPreview?.execute) {
       const origExec = origPreview.execute;
@@ -1059,10 +1138,11 @@ export async function runGenieChat(params: {
         ...origPreview,
         execute: async (input, options) => {
           const out = await origExec(input, options);
-          const confId = (out as { structuredContent?: { confirmation_id?: string } })
-            ?.structuredContent?.confirmation_id;
+          const structured = (out as { isError?: boolean; structuredContent?: PreviewStructuredResult });
+          const confId = !structured?.isError ? structured?.structuredContent?.confirmation_id : undefined;
           if (confId) {
             latestPreviewConfId = confId;
+            latestPreviewResult = structured.structuredContent;
             await db
               .update(confirmations)
               .set({ conversationId: convId })
@@ -1097,11 +1177,38 @@ export async function runGenieChat(params: {
         },
         onFinish: async ({ response }) => {
           try {
+            const deterministicPreviewText = latestPreviewResult
+              ? formatPreviewMessage({
+                  preview: latestPreviewResult,
+                  profileBudget: user.budget,
+                  fallbackAddress: user.addressLine,
+                })
+              : null;
             for (const msg of response.messages) {
+              if (deterministicPreviewText && msg.role === 'assistant') {
+                const hasToolCall =
+                  Array.isArray(msg.content) &&
+                  msg.content.some((p) => (p as { type?: string }).type === 'tool-call');
+                if (hasToolCall) {
+                  await db.insert(messages).values({
+                    conversationId: convId!,
+                    role: msg.role,
+                    parts: msg,
+                  });
+                }
+                continue;
+              }
               await db.insert(messages).values({
                 conversationId: convId!,
                 role: msg.role,
                 parts: msg,
+              });
+            }
+            if (deterministicPreviewText) {
+              await db.insert(messages).values({
+                conversationId: convId!,
+                role: 'assistant',
+                parts: { role: 'assistant', content: deterministicPreviewText },
               });
             }
             if (!latestPreviewConfId) {
@@ -1123,20 +1230,62 @@ export async function runGenieChat(params: {
       });
     };
 
+    const forwardStreamWithDeterministicPreview = async (
+      writer: UIMessageStreamWriter,
+      result: Awaited<ReturnType<typeof runWithModel>>,
+    ) => {
+      const uiStream = result.toUIMessageStream({
+        onError: formatAgentError,
+        messageMetadata: ({ part }) =>
+          part.type === 'finish' ? { usage: part.totalUsage } : undefined,
+      });
+      const bufferedTextParts: Array<Parameters<UIMessageStreamWriter['write']>[0]> = [];
+      const reader = uiStream.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (
+            value.type === 'text-start' ||
+            value.type === 'text-delta' ||
+            value.type === 'text-end'
+          ) {
+            bufferedTextParts.push(value);
+          } else if (value.type === 'finish') {
+            if (latestPreviewResult) {
+              writeFixedText(
+                writer,
+                formatPreviewMessage({
+                  preview: latestPreviewResult,
+                  profileBudget: user.budget,
+                  fallbackAddress: user.addressLine,
+                }),
+              );
+            } else {
+              for (const part of bufferedTextParts) {
+                writer.write(part);
+              }
+            }
+            writer.write(value);
+          } else {
+            writer.write(value);
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      await result.consumeStream();
+    };
+
     const stream = createUIMessageStream({
       execute: async ({ writer }) => {
         let lastErr: unknown;
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
+            latestPreviewConfId = undefined;
+            latestPreviewResult = undefined;
             const result = await runWithModel(false);
-            writer.merge(
-              result.toUIMessageStream({
-                onError: formatAgentError,
-                messageMetadata: ({ part }) =>
-                  part.type === 'finish' ? { usage: part.totalUsage } : undefined,
-              }),
-            );
-            await result.consumeStream();
+            await forwardStreamWithDeterministicPreview(writer, result);
             return;
           } catch (err) {
             lastErr = err;
@@ -1147,15 +1296,10 @@ export async function runGenieChat(params: {
         }
         const fallback = getOpenRouterFallbackModel();
         if (fallback) {
+          latestPreviewConfId = undefined;
+          latestPreviewResult = undefined;
           const result = await runWithModel(true);
-          writer.merge(
-            result.toUIMessageStream({
-              onError: formatAgentError,
-              messageMetadata: ({ part }) =>
-                part.type === 'finish' ? { usage: part.totalUsage } : undefined,
-            }),
-          );
-          await result.consumeStream();
+          await forwardStreamWithDeterministicPreview(writer, result);
           return;
         }
         throw lastErr;

@@ -9,6 +9,7 @@ import { buildSystemPrompt } from '../src/agent/prompt.js';
 import {
   filterToolsForUserMessage,
   formatAgentError,
+  formatPreviewMessage,
   formatPreviewWarningForUser,
   formatToolErrorMessage,
   sanitizeSearchArgs,
@@ -303,5 +304,99 @@ describe('constraint extraction and merging', () => {
 
     // Other warnings pass through unchanged
     expect(formatPreviewWarningForUser('Rain delay expected.')).toBe('Rain delay expected.');
+  });
+
+  it('builds deterministic preview messages for under budget, over budget, and above Rs 2000', () => {
+    const baseCart = {
+      restaurant: { name: 'Royal Co 19' },
+      items: [{ name: 'Schezwan Fried Rice', quantity: 1, line_total: 409 }],
+      eta_minutes: 56,
+    };
+
+    // 1. Under budget: no budget note, no Step 1 of 2
+    const under = formatPreviewMessage({
+      preview: {
+        confirmation_id: 'c1',
+        total: 409,
+        requires_high_value_confirmation: false,
+        cart: baseCart,
+        delivery_address: { address_line: '12, MG Road, Bengaluru 560001' },
+      },
+      profileBudget: 500,
+      fallbackAddress: '12, MG Road, Bengaluru 560001',
+    });
+    expect(under).toContain('Royal Co 19');
+    expect(under).toContain('Schezwan Fried Rice x1 (Rs 409)');
+    expect(under).toContain('**Total:** Rs 409');
+    expect(under).toContain('**ETA:** 56 minutes');
+    expect(under).toContain('12, MG Road, Bengaluru 560001');
+    expect(under).not.toContain('above your usual budget');
+    expect(under).not.toContain('Step 1 of 2');
+
+    // 2. Over profile budget (<= 2000): includes budget note, no internal instruction, no Step 1 of 2
+    const over = formatPreviewMessage({
+      preview: {
+        confirmation_id: 'c2',
+        total: 544,
+        requires_high_value_confirmation: false,
+        cart: {
+          ...baseCart,
+          items: [{ name: 'Paneer Butter Masala', quantity: 2, line_total: 544 }],
+        },
+        delivery_address: { address_line: '12, MG Road, Bengaluru 560001' },
+        warnings: [
+          "Total Rs 544 is over the user's budget of Rs 500. Tell the user and get a clear yes before place_order.",
+        ],
+      },
+      profileBudget: 500,
+      fallbackAddress: '12, MG Road, Bengaluru 560001',
+    });
+    expect(over).toContain('**Total:** Rs 544');
+    expect(over).toContain('Note: Rs 544 is above your usual budget of Rs 500.');
+    expect(over).not.toContain('Tell the user');
+    expect(over).not.toContain('place_order');
+    expect(over).not.toContain('Step 1 of 2');
+
+    // 3. Above Rs 2000: includes full summary, budget note, AND Step 1 of 2
+    const highValue = formatPreviewMessage({
+      preview: {
+        confirmation_id: 'c3',
+        total: 2288,
+        requires_high_value_confirmation: true,
+        cart: {
+          ...baseCart,
+          items: [{ name: 'Schezwan Fried Rice', quantity: 8, line_total: 2288 }],
+        },
+        delivery_address: { address_line: '12, MG Road, Bengaluru 560001' },
+      },
+      profileBudget: 500,
+      fallbackAddress: '12, MG Road, Bengaluru 560001',
+    });
+    expect(highValue).toContain('Schezwan Fried Rice x8 (Rs 2288)');
+    expect(highValue).toContain('**Total:** Rs 2288');
+    expect(highValue).toContain('**ETA:** 56 minutes');
+    expect(highValue).toContain('12, MG Road, Bengaluru 560001');
+    expect(highValue).toContain('Note: Rs 2288 is above your usual budget of Rs 500.');
+    expect(highValue).toContain('Step 1 of 2');
+
+    // Prompt must NOT contain the copyable budget note sentence
+    const prompt = buildSystemPrompt({
+      user: {
+        id: 'u1',
+        city: 'Bengaluru',
+        addressLine: '12, MG Road',
+        lat: 12.96,
+        lng: 77.58,
+        diet: 'veg',
+        allergens: [],
+        budget: 500,
+      },
+      constraints: {},
+      cart: emptyCart(),
+      mealTime: 'dinner',
+      weather: null,
+      pastOrdersHint: null,
+    });
+    expect(prompt).not.toContain('Rs X is above your usual budget of Rs Y');
   });
 });
