@@ -86,7 +86,12 @@ describe('cart rules', () => {
       const rDishes = await conn.db.select().from(dishes).where(eq(dishes.restaurantId, r.id));
       for (const s of rDishes) {
         if (s.vegType === 'veg' && !s.allergens.includes('peanut')) {
-          const nv = rDishes.find((x) => x.category === s.category && x.vegType === 'nonveg');
+          const nv = rDishes.find(
+            (x) =>
+              x.category === s.category &&
+              x.vegType === 'nonveg' &&
+              !x.allergens.includes('peanut'),
+          );
           const pn = rDishes.find(
             (x) => x.category === s.category && x.vegType === 'veg' && x.allergens.includes('peanut'),
           );

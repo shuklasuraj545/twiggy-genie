@@ -44,7 +44,40 @@ export function sliceRecentMessages(rows: StoredMessageRow[], maxCount = 20): Mo
   return modelMsgs.slice(startIdx);
 }
 
-const ATTRIBUTE_ONLY_QUERY_RE = /^(?:spicy|hot|mild|light|veg|vegetarian|jain|nonveg|non-veg)$/i;
+const ATTRIBUTE_ONLY_QUERY_RE = /^(?:spicy|hot|mild|mild\s+spicy|light|veg|vegetarian|jain|nonveg|non-veg|soy)$/i;
+
+export function formatAgentError(err: unknown): string {
+  const inspect = (value: unknown, depth = 0): string => {
+    if (!value || depth > 3) return '';
+    if (typeof value === 'string') return value;
+    if (typeof value !== 'object') return '';
+    const obj = value as {
+      statusCode?: number;
+      status?: string | number;
+      message?: string;
+      responseBody?: string;
+      lastError?: unknown;
+      cause?: unknown;
+      errors?: unknown[];
+    };
+    const parts = [
+      obj.statusCode === 429 ? '429' : '',
+      typeof obj.status === 'string' || typeof obj.status === 'number' ? String(obj.status) : '',
+      typeof obj.message === 'string' ? obj.message : '',
+      typeof obj.responseBody === 'string' ? obj.responseBody : '',
+      inspect(obj.lastError, depth + 1),
+      inspect(obj.cause, depth + 1),
+      ...(Array.isArray(obj.errors) ? obj.errors.map((e) => inspect(e, depth + 1)) : []),
+    ];
+    return parts.filter(Boolean).join(' ');
+  };
+
+  const text = inspect(err);
+  if (/429|RESOURCE_EXHAUSTED|quota|rate[- ]limit/i.test(text)) {
+    return 'Genie is busy, please try again in a minute.';
+  }
+  return err instanceof Error && err.message ? err.message : 'Something went wrong. Please try again.';
+}
 
 export function sanitizeSearchArgs(
   args: Record<string, unknown>,
@@ -53,6 +86,20 @@ export function sanitizeSearchArgs(
   const next = { ...args };
   if (typeof next.query === 'string' && ATTRIBUTE_ONLY_QUERY_RE.test(next.query.trim())) {
     delete next.query;
+  }
+  if (typeof next.dish_name === 'string' && ATTRIBUTE_ONLY_QUERY_RE.test(next.dish_name.trim())) {
+    delete next.dish_name;
+  }
+  if (/\bwith\s+soy\b/i.test(userMessage)) {
+    const existing = Array.isArray(next.require_allergens)
+      ? (next.require_allergens as string[])
+      : [];
+    if (!existing.includes('soy')) {
+      next.require_allergens = [...existing, 'soy'];
+    }
+    if (typeof next.query === 'string' && /\bsoy\b/i.test(next.query)) {
+      delete next.query;
+    }
   }
   const wantsSpicy =
     /\bspicy\b/i.test(userMessage) &&
@@ -919,6 +966,7 @@ export async function runGenieChat(params: {
             const result = await runWithModel(false);
             writer.merge(
               result.toUIMessageStream({
+                onError: formatAgentError,
                 messageMetadata: ({ part }) =>
                   part.type === 'finish' ? { usage: part.totalUsage } : undefined,
               }),
@@ -937,6 +985,7 @@ export async function runGenieChat(params: {
           const result = await runWithModel(true);
           writer.merge(
             result.toUIMessageStream({
+              onError: formatAgentError,
               messageMetadata: ({ part }) =>
                 part.type === 'finish' ? { usage: part.totalUsage } : undefined,
             }),
@@ -946,7 +995,7 @@ export async function runGenieChat(params: {
         }
         throw lastErr;
       },
-      onError: (err) => (err instanceof Error ? err.message : 'Agent error'),
+      onError: formatAgentError,
       onFinish: async () => {
         await cleanup();
       },

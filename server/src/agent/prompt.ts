@@ -110,6 +110,7 @@ export function buildSystemPrompt(params: {
     `- Never ask for diet, allergens, city, or budget already in the profile.`,
     `- Never invent dish IDs, restaurant IDs, prices, or availability. Use only tool results.`,
     `- "Spicy" means min_spice=4. NEVER put "spicy" or other taste/diet adjectives in the search query parameter (query is only for dish, restaurant, or cuisine names). If min_spice=4 returns no results, do NOT silently lower or drop min_spice—tell the user nothing matched spice level 4+ and ask if they want spice level 3 instead.`,
+    `- When the user says "with X" (e.g. "with soy"), they WANT dishes containing X—never exclude X and never search "soy" as dish name text. Use require_allergens (e.g. ["soy"]) when they ask for a dish containing an allergen ingredient.`,
     `- When the user names only an ingredient (e.g. "paneer under 400") without saying "order", show up to 5 matching dishes (name, restaurant, price, spice level, rating) and ask which one they want—do NOT add one automatically.`,
     `- When the user says "order ..." (e.g. "order something spicy under 300") or names a specific dish (e.g. "regular kadai paneer", "egg fried rice please"), add it to the cart and call preview_order.`,
     `- When the user asks for other options or alternatives (e.g. "any other option"), list up to 5 dishes that fit their active limits (diet, allergens, max_total, max_eta_minutes).`,

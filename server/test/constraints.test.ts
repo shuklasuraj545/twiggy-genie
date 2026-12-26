@@ -5,7 +5,7 @@ import {
   mergeConversationConstraints,
 } from '../src/agent/constraints.js';
 import { buildSystemPrompt } from '../src/agent/prompt.js';
-import { filterToolsForUserMessage, sanitizeSearchArgs } from '../src/agent/run.js';
+import { filterToolsForUserMessage, formatAgentError, sanitizeSearchArgs } from '../src/agent/run.js';
 import { emptyCart } from '../src/domain/cart.js';
 
 describe('constraint extraction and merging', () => {
@@ -201,5 +201,20 @@ describe('constraint extraction and merging', () => {
       'track_order',
       'view_cart',
     ]);
+  });
+
+  it('handles "with soy" positively and formats Gemini 429 quota errors cleanly', () => {
+    const msg = 'give me some mild spicy item with soy under 500';
+    const extracted = extractConstraints(msg);
+    expect(extracted.allergens).not.toContain('soy');
+
+    const cleaned = sanitizeSearchArgs({ query: 'soy', max_spice: 2, max_price: 500 }, msg);
+    expect(cleaned.query).toBeUndefined();
+    expect(cleaned.min_spice).toBeUndefined();
+    expect(cleaned.max_spice).toBe(2);
+    expect(cleaned.require_allergens).toEqual(['soy']);
+
+    const quotaErr = { statusCode: 429, status: 'RESOURCE_EXHAUSTED', message: 'quota exceeded' };
+    expect(formatAgentError(quotaErr)).toBe('Genie is busy, please try again in a minute.');
   });
 });

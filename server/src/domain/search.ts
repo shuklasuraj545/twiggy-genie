@@ -85,6 +85,7 @@ export interface SearchFilters {
   include_unsafe?: boolean;
   limit?: number;
   exclude_allergens?: string[];
+  require_allergens?: string[];
   require_diet?: Diet;
 }
 
@@ -201,6 +202,12 @@ export async function searchRestaurants(
       if (filters.min_spice !== undefined && d.spiceLevel < filters.min_spice) continue;
       if (filters.max_spice !== undefined && d.spiceLevel > filters.max_spice) continue;
       if (filters.max_price !== undefined && d.price > filters.max_price) continue;
+      if (
+        filters.require_allergens?.length &&
+        !filters.require_allergens.every((reqA) => d.allergens.includes(reqA))
+      ) {
+        continue;
+      }
 
       const etaMinutes = computeEtaMinutes(d.prepMinutes, travelMinutes);
       if (filters.max_eta_minutes !== undefined && etaMinutes > filters.max_eta_minutes) {

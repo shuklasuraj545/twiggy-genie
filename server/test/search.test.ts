@@ -85,4 +85,28 @@ describe('search and menu', () => {
       expect(d.jain_friendly).toBe(true);
     }
   });
+
+  it('finds mild spicy dishes containing soy for Veg + dairy/peanut allergy in Bengaluru', async () => {
+    const user = await createTestUser(conn.db, {
+      city: 'Bengaluru',
+      diet: 'veg',
+      allergens: ['dairy', 'peanut'],
+    });
+    const res = await searchRestaurants(conn.db, user, {
+      require_allergens: ['soy'],
+      max_spice: 2,
+      max_price: 500,
+      limit: 20,
+    });
+    const allDishes = res.restaurants.flatMap((r) => r.matching_dishes);
+    expect(allDishes.length).toBeGreaterThan(0);
+    expect(allDishes.some((d) => d.name.includes('Veg Hakka Noodles'))).toBe(true);
+    for (const d of allDishes) {
+      expect(d.allergens).toContain('soy');
+      expect(d.allergens).not.toContain('dairy');
+      expect(d.allergens).not.toContain('peanut');
+      expect(d.spice_level).toBeLessThanOrEqual(2);
+      expect(d.price).toBeLessThanOrEqual(500);
+    }
+  });
 });

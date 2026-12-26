@@ -67,11 +67,17 @@ export function Chat({
   onLogout: () => void;
 }) {
   const convStorageKey = `twiggy_conv_${user.id}`;
+  const chatStartStorageKey = `twiggy_chat_start_${user.id}`;
   const convIdRef = useRef<string | undefined>(
     typeof window !== 'undefined'
       ? (window.localStorage.getItem(convStorageKey) ?? undefined)
       : undefined,
   );
+  const [chatStartedAt, setChatStartedAt] = useState<number>(() => {
+    if (typeof window === 'undefined') return 0;
+    const raw = window.localStorage.getItem(chatStartStorageKey);
+    return raw ? Number(raw) : 0;
+  });
   const messageTimesRef = useRef<Map<string, number>>(new Map());
 
   const { cart, refresh, setQuantity } = useCart(true);
@@ -176,7 +182,19 @@ export function Chat({
       items.push({ kind: 'chat', key: `msg:${msg.id}`, ts, msg });
     }
 
+    const visibleOrderIds = new Set(
+      orders
+        .filter((o) => {
+          const isActive = o.status !== 'DELIVERED' && o.status !== 'CANCELLED';
+          const placedInThisChat =
+            chatStartedAt === 0 || new Date(o.placed_at).getTime() >= chatStartedAt;
+          return isActive || placedInThisChat;
+        })
+        .map((o) => o.order_id),
+    );
+
     for (const sm of statusMessages) {
+      if (!visibleOrderIds.has(sm.order_id)) continue;
       items.push({
         kind: 'status',
         key: `status:${sm.key}`,
@@ -189,10 +207,13 @@ export function Chat({
 
     items.sort((a, b) => a.ts - b.ts);
     return items;
-  }, [messages, statusMessages]);
+  }, [messages, orders, statusMessages, chatStartedAt]);
 
   function handleNewChat() {
+    const now = Date.now();
     window.localStorage.removeItem(convStorageKey);
+    window.localStorage.setItem(chatStartStorageKey, String(now));
+    setChatStartedAt(now);
     convIdRef.current = undefined;
     messageTimesRef.current.clear();
     setMessages([]);
@@ -200,6 +221,7 @@ export function Chat({
 
   function handleSignOut() {
     window.localStorage.removeItem(convStorageKey);
+    window.localStorage.removeItem(chatStartStorageKey);
     convIdRef.current = undefined;
     messageTimesRef.current.clear();
     void logout().then(onLogout);

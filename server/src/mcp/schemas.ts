@@ -104,6 +104,7 @@ export const searchRestaurantsInputSchema = z
     max_eta_minutes: z.number().int().positive().optional(),
     include_unsafe: z.boolean().optional(),
     limit: z.number().int().min(1).max(20).optional(),
+    require_allergens: z.array(z.string()).optional(),
     ...extrasShape,
   })
   .strict();
