@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Order } from '../api';
 
 export interface OrderStatusChatMessage {
@@ -26,14 +26,21 @@ function extractMessagesFromOrders(orders: Order[]): OrderStatusChatMessage[] {
   return items;
 }
 
-export function useOrderStream(enabled: boolean) {
+export function useOrderStream(
+  enabled: boolean,
+  onOrderPlaced?: (order: Order) => void,
+) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [statusMessages, setStatusMessages] = useState<OrderStatusChatMessage[]>([]);
   const [streamError, setStreamError] = useState<string | null>(null);
+  const onOrderPlacedRef = useRef(onOrderPlaced);
+  onOrderPlacedRef.current = onOrderPlaced;
 
   useEffect(() => {
     if (!enabled) return;
 
+    const knownOrderIds = new Set<string>();
+    let hasSnapshot = false;
     const es = new EventSource('/api/orders/stream', { withCredentials: true });
 
     const mergeOrder = (incoming: Order) => {
@@ -54,6 +61,11 @@ export function useOrderStream(enabled: boolean) {
     es.addEventListener('snapshot', (evt) => {
       try {
         const data = JSON.parse((evt as MessageEvent<string>).data) as { orders: Order[] };
+        knownOrderIds.clear();
+        for (const o of data.orders) {
+          knownOrderIds.add(o.order_id);
+        }
+        hasSnapshot = true;
         setStreamError(null);
         setOrders(data.orders);
         setStatusMessages(extractMessagesFromOrders(data.orders));
@@ -65,8 +77,13 @@ export function useOrderStream(enabled: boolean) {
     es.addEventListener('order_update', (evt) => {
       try {
         const incoming = JSON.parse((evt as MessageEvent<string>).data) as Order;
+        const isNewOrder = hasSnapshot && !knownOrderIds.has(incoming.order_id);
+        knownOrderIds.add(incoming.order_id);
         setStreamError(null);
         mergeOrder(incoming);
+        if (isNewOrder) {
+          onOrderPlacedRef.current?.(incoming);
+        }
       } catch {
         setStreamError('Failed to parse order update.');
       }

@@ -1,9 +1,10 @@
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport, isTextUIPart, type UIMessage } from 'ai';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   fetchConversation,
   logout,
+  type Order,
   type SavedMessage,
   type UserProfile,
 } from '../api';
@@ -74,18 +75,44 @@ export function Chat({
       : undefined,
   );
   const [chatStartedAt, setChatStartedAt] = useState<number>(() => {
-    if (typeof window === 'undefined') return 0;
+    if (typeof window === 'undefined') return Date.now();
     const raw = window.localStorage.getItem(chatStartStorageKey);
-    return raw ? Number(raw) : 0;
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+    const now = Date.now();
+    window.localStorage.setItem(chatStartStorageKey, String(now));
+    return now;
   });
   const messageTimesRef = useRef<Map<string, number>>(new Map());
 
+  const [activeTab, setActiveTab] = useState<'cart' | 'orders'>('cart');
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const handleOrderPlaced = useCallback((order: Order) => {
+    setActiveTab('orders');
+    setSelectedOrderId(order.order_id);
+  }, []);
+
   const { cart, refresh, setQuantity } = useCart(true);
-  const { orders, statusMessages, streamError } = useOrderStream(true);
-  const [showCartOverride, setShowCartOverride] = useState(false);
+  const { orders, statusMessages, streamError } = useOrderStream(true, handleOrderPlaced);
   const [historyLoading, setHistoryLoading] = useState(Boolean(convIdRef.current));
-  const latestOrder = orders[0] ?? null;
-  const showTracker = latestOrder !== null && !showCartOverride;
+
+  const sortedOrders = useMemo(
+    () =>
+      [...orders].sort(
+        (a, b) => new Date(b.placed_at).getTime() - new Date(a.placed_at).getTime(),
+      ),
+    [orders],
+  );
+  const selectedOrder =
+    selectedOrderId !== null
+      ? (sortedOrders.find((o) => o.order_id === selectedOrderId) ?? null)
+      : null;
+  const activeOrdersCount = useMemo(
+    () => sortedOrders.filter((o) => o.status !== 'DELIVERED' && o.status !== 'CANCELLED').length,
+    [sortedOrders],
+  );
 
   const transport = useMemo(
     () =>
@@ -184,12 +211,7 @@ export function Chat({
 
     const visibleOrderIds = new Set(
       orders
-        .filter((o) => {
-          const isActive = o.status !== 'DELIVERED' && o.status !== 'CANCELLED';
-          const placedInThisChat =
-            chatStartedAt === 0 || new Date(o.placed_at).getTime() >= chatStartedAt;
-          return isActive || placedInThisChat;
-        })
+        .filter((o) => new Date(o.placed_at).getTime() >= chatStartedAt)
         .map((o) => o.order_id),
     );
 
@@ -231,10 +253,10 @@ export function Chat({
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="border-b border-stone-200 bg-white px-4 py-3 flex items-center justify-between gap-3">
-        <div className="min-w-0 truncate">
+      <header className="border-b border-stone-200 bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+        <div className="min-w-0 flex-1 truncate">
           <span className="font-bold text-stone-900">Twiggy Genie</span>
-          <span className="ml-3 text-xs text-stone-500">
+          <span className="block sm:inline sm:ml-3 text-xs text-stone-500 truncate">
             {user.city} · {user.diet}
             {user.allergens.length > 0 ? ` · no ${user.allergens.join(', ')}` : ''} · budget ₹
             {user.budget}
@@ -339,32 +361,119 @@ export function Chat({
           </div>
         </section>
 
-        <div className="space-y-3">
-          {showTracker && latestOrder ? (
+        <div className="space-y-3 min-w-0">
+          <div
+            role="tablist"
+            aria-label="Cart and Orders"
+            className="flex rounded-xl border border-stone-200 bg-stone-100 p-1 gap-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'cart'}
+              onClick={() => setActiveTab('cart')}
+              className={`flex-1 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+                activeTab === 'cart'
+                  ? 'bg-white text-stone-900 shadow-sm'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              Cart
+              {cart.items.length > 0 && (
+                <span className="ml-1.5 inline-flex items-center justify-center rounded-full bg-orange-100 text-orange-700 px-1.5 py-0.5 text-[10px] font-semibold">
+                  {cart.items.reduce((sum, i) => sum + i.quantity, 0)}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'orders'}
+              onClick={() => setActiveTab('orders')}
+              className={`flex-1 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+                activeTab === 'orders'
+                  ? 'bg-white text-stone-900 shadow-sm'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              Orders
+              {activeOrdersCount > 0 ? (
+                <span className="ml-1.5 inline-flex items-center justify-center rounded-full bg-orange-600 text-white px-1.5 py-0.5 text-[10px] font-semibold">
+                  {activeOrdersCount}
+                </span>
+              ) : sortedOrders.length > 0 ? (
+                <span className="ml-1.5 text-[10px] text-stone-400">({sortedOrders.length})</span>
+              ) : null}
+            </button>
+          </div>
+
+          {activeTab === 'cart' ? (
+            <CartPanel
+              cart={cart}
+              onSetQuantity={(id, qty) => {
+                void setQuantity(id, qty);
+              }}
+            />
+          ) : selectedOrder ? (
             <OrderTracker
-              order={latestOrder}
+              order={selectedOrder}
+              onBack={() => setSelectedOrderId(null)}
               onNewOrder={() => {
-                setShowCartOverride(true);
+                setSelectedOrderId(null);
+                setActiveTab('cart');
               }}
             />
           ) : (
-            <>
-              <CartPanel
-                cart={cart}
-                onSetQuantity={(id, qty) => {
-                  void setQuantity(id, qty);
-                }}
-              />
-              {latestOrder && (
-                <button
-                  type="button"
-                  onClick={() => setShowCartOverride(false)}
-                  className="w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50"
-                >
-                  View active order ({formatOrderStatus(latestOrder.status)})
-                </button>
+            <aside className="rounded-xl border border-stone-200 bg-white p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-semibold text-stone-900">Your Orders</h2>
+                {sortedOrders.length > 0 && (
+                  <span className="text-xs text-stone-400">{sortedOrders.length} total</span>
+                )}
+              </div>
+
+              {sortedOrders.length === 0 ? (
+                <p className="text-sm text-stone-500">No orders yet.</p>
+              ) : (
+                <ul className="divide-y divide-stone-100 max-h-[60vh] overflow-y-auto -mx-2 px-2">
+                  {sortedOrders.map((order) => (
+                    <li key={order.order_id} className="py-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrderId(order.order_id)}
+                        className="w-full text-left rounded-lg p-2 hover:bg-stone-50 transition-colors flex flex-col gap-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-medium text-stone-900 truncate min-w-0">
+                            {order.restaurant_name}
+                          </span>
+                          <span
+                            className={`text-[10px] rounded-full px-2 py-0.5 font-medium shrink-0 ${
+                              order.status === 'CANCELLED'
+                                ? 'bg-red-50 text-red-700'
+                                : order.status === 'DELIVERED'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-orange-50 text-orange-700'
+                            }`}
+                          >
+                            {formatOrderStatus(order.status)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-xs text-stone-500">
+                          <span className="font-medium text-stone-700">₹{order.total}</span>
+                          <span className="truncate">
+                            {new Date(order.placed_at).toLocaleString([], {
+                              dateStyle: 'medium',
+                              timeStyle: 'short',
+                            })}
+                          </span>
+                        </div>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               )}
-            </>
+            </aside>
           )}
         </div>
       </main>

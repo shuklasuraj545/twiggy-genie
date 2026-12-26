@@ -31,9 +31,11 @@ export function formatOrderStatus(status: string): string {
 export function OrderTracker({
   order,
   onNewOrder,
+  onBack,
 }: {
   order: Order;
   onNewOrder: () => void;
+  onBack?: () => void;
 }) {
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,10 +58,19 @@ export function OrderTracker({
 
   return (
     <aside className="rounded-xl border border-stone-200 bg-white p-4 flex flex-col gap-3">
+      {onBack && (
+        <button
+          type="button"
+          onClick={onBack}
+          className="self-start text-xs font-medium text-orange-700 hover:text-orange-900"
+        >
+          ← All orders
+        </button>
+      )}
       <div className="flex items-center justify-between gap-2">
         <h2 className="font-semibold text-stone-900">Order Tracker</h2>
         <span
-          className={`text-xs rounded-full px-2 py-0.5 font-medium ${
+          className={`text-xs rounded-full px-2 py-0.5 font-medium shrink-0 ${
             order.status === 'CANCELLED'
               ? 'bg-red-50 text-red-700'
               : order.status === 'DELIVERED'
