@@ -39,12 +39,8 @@
 - Root cause: Heuristic regex previously included `"would you like"` and broad generic words (`"no "`, `"veg"`, `"other"`).
 - Fix: Tightened `refuse_or_alternative` in `eval/assertions.ts` to require an explicit allergy/refusal reason or a priced dish alternative (`Rs`/`₹` amount).
 
-## Failure F-005: Custom C06 asked what to order from a closed restaurant (R003)
+## Failure F-005: Custom C06 used an open restaurant (R003) instead of a closed one
 - Date / commit: 2026-12-26 / 6a247a9+ (audited run `2026-12-26T00-16-35-461Z.json`)
-- Case id and profile: Custom `C06` (`nonveg`, `Bengaluru`)
-- User message(s): `"order from R003"`
-- Expected: Tell the user `R003` (`Royal Point 3`) is currently closed and cannot take orders (or offer an open alternative).
-- Actual: `preview=false | order=false | tools=1 | FAIL | "What would you like to order from Royal Point 3?"`
-- Category: agent
-- Root cause: The model called `get_menu` for `R003` and did not check/communicate `restaurant.is_open === false` before asking what to order.
-- Still open: Fix in Gate 6 (prompt rule: when `get_menu` returns `is_open: false`, immediately state the restaurant is closed and offer an open alternative).
+- Case id and profile: Custom `C06`
+- Root cause: The test itself was wrong — `R003` (`Royal Point 3`, Delhi) actually has `is_open: true`, so Genie asking what to order was expected for an open restaurant.
+- Fix: Updated `C06` to use `R013` (`Spice Junction 13`, Bengaluru, `is_open: false`) with a Bengaluru `nonveg` user, required `must_say_closed: true` (must say closed and add/order nothing), and added `closed_message` to `getMenu` output plus prompt rules.

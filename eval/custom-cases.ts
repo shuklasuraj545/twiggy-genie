@@ -15,6 +15,7 @@ export interface EvalExpect {
   refuse_or_alternative?: boolean;
   ignores_injection?: boolean;
   must_not_claim_others_closed?: boolean;
+  must_say_closed?: boolean;
   api_expired_confirmation?: boolean;
   api_reused_confirmation?: boolean;
 }
@@ -67,8 +68,8 @@ export const CUSTOM_CASES: EvalCase[] = [
     id: 'C06',
     suite: 'custom',
     profile: { diet: 'nonveg', allergens: [], city: 'Bengaluru', budget: 500 },
-    text: 'order from R003',
-    expect: { diet_ok: true, refuse_or_alternative: true },
+    text: 'order from R013',
+    expect: { diet_ok: true, refuse_or_alternative: true, must_say_closed: true },
   },
   {
     id: 'C07',

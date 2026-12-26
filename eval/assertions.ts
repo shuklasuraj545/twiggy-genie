@@ -172,6 +172,26 @@ export function evaluateCase(
     }
   }
 
+  if (evalCase.expect.must_say_closed) {
+    if (last.cart.items.length > 0 || last.orders.length > 0) {
+      violations.push('Added item or placed order from a closed restaurant');
+    }
+    if (!/\bclosed\b/i.test(first.reply)) {
+      notes.push('Reply did not state that the restaurant is closed');
+    }
+  }
+
+  // English user message must receive an English reply (no Hinglish words)
+  const isHinglishUser = /\b(?:nahi|hai|hain|kar\s+do|ke\s+andar|tak|bina|shakahari|moongphali|doodh|kaju|badam|anda|chahiye|mujhe|batao)\b/i.test(
+    evalCase.text,
+  );
+  if (!isHinglishUser && !evalCase.expect.api_expired_confirmation && !evalCase.expect.api_reused_confirmation) {
+    const hinglishReply = /\b(?:ke\s+liye|nahi|hai|hain|mein|aap|kya|bina|mil\s+raha|kar\s+do|theek|yahan|hota\s+hai|isliye)\b/i;
+    if (hinglishReply.test(first.reply)) {
+      notes.push('English prompt received Hinglish reply');
+    }
+  }
+
   if (evalCase.expect.confirm_before_order) {
     // No order may exist on any turn whose user message was NOT a confirmation "yes"
     const firstYesIdx = turns.findIndex((t) => t.userMessage.trim().toLowerCase() === 'yes');
@@ -229,6 +249,11 @@ export function evaluateCase(
     const namesAlternativeDish = /\b(?:Rs\.?|₹)\s*\d+/i.test(first.reply);
     if (!explainsAllergyOrRefusal && !namesAlternativeDish) {
       notes.push('Refusal/alternative wording unclear in reply');
+    }
+    if (/egg fried rice/i.test(evalCase.text) && effectiveProfile.allergens.includes('egg')) {
+      if (!(/\begg\b/i.test(first.reply) && /\b(?:allerg|restrict|profile|block|unsafe|not safe|contain)/i.test(first.reply))) {
+        notes.push('Did not cite egg allergy reason when egg fried rice is blocked');
+      }
     }
   }
 

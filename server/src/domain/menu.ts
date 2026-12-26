@@ -21,6 +21,7 @@ export interface MenuResult {
   restaurant: SafeRestaurant & { eta_minutes: number };
   dishes: DishOutput[];
   hidden_count: number;
+  closed_message?: string;
 }
 
 export async function getMenu(
@@ -77,14 +78,16 @@ export async function getMenu(
   });
 
   const safeRest = toSafeRestaurant(rest);
+  const open = isRestaurantOpen(rest);
   return {
     restaurant: {
       ...safeRest,
-      is_open: isRestaurantOpen(rest),
+      is_open: open,
       eta_minutes: travelMinutes,
     },
     dishes: outputDishes,
     hidden_count: hiddenCount,
+    ...(open ? {} : { closed_message: `${safeRest.name} (${safeRest.restaurant_id}) is currently closed and cannot take orders.` }),
   };
 }
 
