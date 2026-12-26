@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { createApiToken } from '../src/auth/tokens.js';
 import { createDbConnection, type DbConnection } from '../src/db/client.js';
-import { conversations, dishes, messages, restaurants } from '../src/db/schema.js';
+import { confirmations, conversations, dishes, messages, restaurants } from '../src/db/schema.js';
 import { addToCart } from '../src/domain/cart.js';
 import { previewOrder } from '../src/domain/confirmation.js';
 import { placeOrder } from '../src/domain/orders.js';
@@ -336,5 +336,76 @@ describe('auth, isolation, and HTTP API', () => {
       headers: { authorization: `Bearer ${tokenB}` },
     });
     expect(otherRes.status).toBe(404);
+  });
+
+  it('returns pendingConfirmation metadata with high-value step progress and null when expired', async () => {
+    const user = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'nonveg', budget: 5000 });
+    const { token } = await createApiToken(conn.db, user.id, 'external', 3600);
+    const [row] = await conn.db
+      .select()
+      .from(dishes)
+      .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)));
+    const dish = row!.dishes;
+    const qty = Math.ceil(2100 / dish.price);
+
+    const [conv] = await conn.db
+      .insert(conversations)
+      .values({ userId: user.id, constraints: {} })
+      .returning();
+
+    await addToCart(conn.db, user, { dish_id: dish.id, quantity: qty });
+    const preview = await previewOrder(conn.db, user, 'genie', { conversation_id: conv!.id });
+
+    await conn.db
+      .update(conversations)
+      .set({ constraints: { awaiting_confirmation_id: preview.confirmation_id } })
+      .where(eq(conversations.id, conv!.id));
+
+    const res1 = await fetch(`${baseUrl}/api/conversations/${conv!.id}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res1.status).toBe(200);
+    const json1 = (await res1.json()) as {
+      pendingConfirmation: {
+        id: string;
+        approvals: number;
+        required_approvals: number;
+        requires_high_value_confirmation: boolean;
+      } | null;
+    };
+    expect(json1.pendingConfirmation).toMatchObject({
+      id: preview.confirmation_id,
+      approvals: 0,
+      required_approvals: 2,
+      requires_high_value_confirmation: true,
+    });
+
+    // After first approval, GET /api/conversations/:id reports Step 2 of 2 (approvals: 1)
+    const { approveConfirmation } = await import('../src/domain/confirmation.js');
+    await approveConfirmation(conn.db, user, preview.confirmation_id);
+
+    const res2 = await fetch(`${baseUrl}/api/conversations/${conv!.id}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const json2 = (await res2.json()) as {
+      pendingConfirmation: { approvals: number; required_approvals: number } | null;
+    };
+    expect(json2.pendingConfirmation).toMatchObject({
+      approvals: 1,
+      required_approvals: 2,
+    });
+
+    // Voided preview must return null
+    await conn.db
+      .update(confirmations)
+      .set({ status: 'VOID' })
+      .where(eq(confirmations.id, preview.confirmation_id));
+
+    const res3 = await fetch(`${baseUrl}/api/conversations/${conv!.id}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const json3 = (await res3.json()) as { pendingConfirmation: unknown };
+    expect(json3.pendingConfirmation).toBeNull();
   });
 });

@@ -174,9 +174,19 @@ export interface SavedMessage {
   createdAt: string;
 }
 
+export interface PendingConfirmationInfo {
+  id: string;
+  total: number;
+  expires_at: string;
+  approvals: number;
+  required_approvals: number;
+  requires_high_value_confirmation: boolean;
+}
+
 export interface SavedConversationResponse {
   conversation: { id: string; userId: string; constraints: Record<string, unknown> };
   messages: SavedMessage[];
+  pendingConfirmation?: PendingConfirmationInfo | null;
 }
 
 export async function fetchConversation(

@@ -129,6 +129,9 @@ describe('approval matching and pending confirmation flow', () => {
       preview.confirmation_id,
     );
     expect(first.kind).toBe('needs_second_approval');
+    if (first.kind === 'needs_second_approval') {
+      expect(first.message).toContain('Step 2 of 2');
+    }
 
     const second = await handlePendingApproval(
       conn.db,

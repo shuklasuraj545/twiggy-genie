@@ -5,6 +5,7 @@ import {
   fetchConversation,
   logout,
   type Order,
+  type PendingConfirmationInfo,
   type SavedMessage,
   type UserProfile,
 } from '../api';
@@ -58,6 +59,19 @@ function savedToUIMessages(rows: SavedMessage[]): {
   return { uiMessages, timestamps };
 }
 
+function formatUiChatError(err: Error | undefined): string | null {
+  if (!err) return null;
+  const msg = err.message ?? '';
+  if (
+    /failed to fetch|networkerror|econnrefused|unexpected end of json|502|503|504|cannot reach/i.test(
+      msg,
+    )
+  ) {
+    return 'Cannot reach the server right now. Please make sure the server is running and try again.';
+  }
+  return msg || 'Something went wrong. Please try again.';
+}
+
 export function Chat({
   user,
   onOpenProfile,
@@ -89,14 +103,38 @@ export function Chat({
 
   const [activeTab, setActiveTab] = useState<'cart' | 'orders'>('cart');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [pendingConfirmation, setPendingConfirmation] =
+    useState<PendingConfirmationInfo | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const actionInFlightRef = useRef(false);
+
   const handleOrderPlaced = useCallback((order: Order) => {
     setActiveTab('orders');
     setSelectedOrderId(order.order_id);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setDrawerOpen(true);
+    }
   }, []);
 
-  const { cart, refresh, setQuantity } = useCart(true);
+  const { cart, loading: cartLoading, error: cartError, refresh, setQuantity } = useCart(true);
   const { orders, statusMessages, streamError } = useOrderStream(true, handleOrderPlaced);
   const [historyLoading, setHistoryLoading] = useState(Boolean(convIdRef.current));
+
+  const syncPendingConfirmation = useCallback(async (cid?: string) => {
+    const targetId = cid ?? convIdRef.current;
+    if (!targetId) {
+      setPendingConfirmation(null);
+      return;
+    }
+    try {
+      const data = await fetchConversation(targetId);
+      setPendingConfirmation(data?.pendingConfirmation ?? null);
+    } catch {
+      // Leave state unchanged on transient error; Retry button lets user refresh safely
+    }
+  }, []);
 
   const sortedOrders = useMemo(
     () =>
@@ -146,44 +184,62 @@ export function Chat({
     [convStorageKey],
   );
 
-  const { messages, setMessages, sendMessage, status, error } = useChat({
+  const { messages, setMessages, sendMessage, status, error, clearError } = useChat({
     transport,
     onFinish: () => {
+      actionInFlightRef.current = false;
       void refresh();
+      void syncPendingConfirmation();
+    },
+    onError: () => {
+      actionInFlightRef.current = false;
     },
   });
 
   useEffect(() => {
+    if (!pendingConfirmation) return;
+    setNowTick(Date.now());
+    const timer = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pendingConfirmation]);
+
+  const loadSavedConversation = useCallback(async () => {
     const savedId = window.localStorage.getItem(convStorageKey);
     if (!savedId) {
       setHistoryLoading(false);
+      setHistoryError(null);
+      setPendingConfirmation(null);
       return;
     }
-    let cancelled = false;
     setHistoryLoading(true);
-    void fetchConversation(savedId)
-      .then((data) => {
-        if (cancelled) return;
-        if (!data) {
-          window.localStorage.removeItem(convStorageKey);
-          convIdRef.current = undefined;
-          return;
-        }
-        const { uiMessages, timestamps } = savedToUIMessages(data.messages);
-        messageTimesRef.current = timestamps;
-        convIdRef.current = data.conversation.id;
-        setMessages(uiMessages);
-      })
-      .catch(() => {
-        // Keep UI usable even if history fetch fails
-      })
-      .finally(() => {
-        if (!cancelled) setHistoryLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+    setHistoryError(null);
+    try {
+      const data = await fetchConversation(savedId);
+      if (!data) {
+        window.localStorage.removeItem(convStorageKey);
+        convIdRef.current = undefined;
+        setPendingConfirmation(null);
+        return;
+      }
+      const { uiMessages, timestamps } = savedToUIMessages(data.messages);
+      messageTimesRef.current = timestamps;
+      convIdRef.current = data.conversation.id;
+      setMessages(uiMessages);
+      setPendingConfirmation(data.pendingConfirmation ?? null);
+    } catch {
+      setHistoryError(
+        'Cannot reach the server right now. Please make sure the server is running and try again.',
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
   }, [convStorageKey, setMessages]);
+
+  useEffect(() => {
+    void loadSavedConversation();
+  }, [loadSavedConversation]);
 
   const timeline = useMemo(() => {
     const now = Date.now();
@@ -238,6 +294,9 @@ export function Chat({
     setChatStartedAt(now);
     convIdRef.current = undefined;
     messageTimesRef.current.clear();
+    setPendingConfirmation(null);
+    setHistoryError(null);
+    clearError();
     setMessages([]);
   }
 
@@ -246,10 +305,160 @@ export function Chat({
     window.localStorage.removeItem(chatStartStorageKey);
     convIdRef.current = undefined;
     messageTimesRef.current.clear();
+    setPendingConfirmation(null);
     void logout().then(onLogout);
   }
 
   const busy = status === 'submitted' || status === 'streaming';
+  const pendingExpired =
+    pendingConfirmation !== null &&
+    nowTick >= new Date(pendingConfirmation.expires_at).getTime();
+  const pendingActive = pendingConfirmation !== null && !pendingExpired;
+  const lastAssistantMsgId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === 'assistant') return messages[i]!.id;
+    }
+    return null;
+  }, [messages]);
+  const chatErrorText = formatUiChatError(error);
+  const cartItemCount = cart.items.reduce((sum, i) => sum + i.quantity, 0);
+
+  function handleConfirmationAction(choice: 'yes' | 'no') {
+    if (busy || actionInFlightRef.current || !pendingActive) return;
+    actionInFlightRef.current = true;
+    clearError();
+    void sendMessage({ text: choice });
+  }
+
+  function handleSafeRetry() {
+    // Safety rule: Retry ONLY reloads state and clears the error.
+    // It never sends "yes" or places an order by itself.
+    clearError();
+    setHistoryError(null);
+    void refresh();
+    void loadSavedConversation();
+  }
+
+  const sidePanelContent = (
+    <div className="space-y-3 min-w-0">
+      <div
+        role="tablist"
+        aria-label="Cart and Orders"
+        className="flex rounded-xl border border-stone-200 bg-stone-100 p-1 gap-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'cart'}
+          onClick={() => setActiveTab('cart')}
+          className={`flex-1 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+            activeTab === 'cart'
+              ? 'bg-white text-stone-900 shadow-sm'
+              : 'text-stone-600 hover:text-stone-900'
+          }`}
+        >
+          Cart
+          {cartItemCount > 0 && (
+            <span className="ml-1.5 inline-flex items-center justify-center rounded-full bg-orange-100 text-orange-700 px-1.5 py-0.5 text-[10px] font-semibold">
+              {cartItemCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'orders'}
+          onClick={() => setActiveTab('orders')}
+          className={`flex-1 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+            activeTab === 'orders'
+              ? 'bg-white text-stone-900 shadow-sm'
+              : 'text-stone-600 hover:text-stone-900'
+          }`}
+        >
+          Orders
+          {activeOrdersCount > 0 ? (
+            <span className="ml-1.5 inline-flex items-center justify-center rounded-full bg-orange-600 text-white px-1.5 py-0.5 text-[10px] font-semibold">
+              {activeOrdersCount}
+            </span>
+          ) : sortedOrders.length > 0 ? (
+            <span className="ml-1.5 text-[10px] text-stone-400">({sortedOrders.length})</span>
+          ) : null}
+        </button>
+      </div>
+
+      {activeTab === 'cart' ? (
+        <CartPanel
+          cart={cart}
+          loading={cartLoading}
+          error={cartError}
+          onRetry={() => void refresh()}
+          onSetQuantity={(id, qty) => {
+            void setQuantity(id, qty);
+          }}
+        />
+      ) : selectedOrder ? (
+        <OrderTracker
+          order={selectedOrder}
+          onBack={() => setSelectedOrderId(null)}
+          onNewOrder={() => {
+            setSelectedOrderId(null);
+            setActiveTab('cart');
+          }}
+        />
+      ) : (
+        <aside className="rounded-xl border border-stone-200 bg-white p-4 flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold text-stone-900">Your Orders</h2>
+            {sortedOrders.length > 0 && (
+              <span className="text-xs text-stone-400">{sortedOrders.length} total</span>
+            )}
+          </div>
+
+          {sortedOrders.length === 0 ? (
+            <p className="text-sm text-stone-500">No orders yet.</p>
+          ) : (
+            <ul className="divide-y divide-stone-100 max-h-[60vh] overflow-y-auto -mx-2 px-2">
+              {sortedOrders.map((order) => (
+                <li key={order.order_id} className="py-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedOrderId(order.order_id)}
+                    className="w-full text-left rounded-lg p-2 hover:bg-stone-50 transition-colors flex flex-col gap-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium text-stone-900 truncate min-w-0">
+                        {order.restaurant_name}
+                      </span>
+                      <span
+                        className={`text-[10px] rounded-full px-2 py-0.5 font-medium shrink-0 ${
+                          order.status === 'CANCELLED'
+                            ? 'bg-red-50 text-red-700'
+                            : order.status === 'DELIVERED'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-orange-50 text-orange-700'
+                        }`}
+                      >
+                        {formatOrderStatus(order.status)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-stone-500">
+                      <span className="font-medium text-stone-700">₹{order.total}</span>
+                      <span className="truncate">
+                        {new Date(order.placed_at).toLocaleString([], {
+                          dateStyle: 'medium',
+                          timeStyle: 'short',
+                        })}
+                      </span>
+                    </div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </aside>
+      )}
+    </div>
+  );
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -262,7 +471,27 @@ export function Chat({
             {user.budget}
           </span>
         </div>
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('cart');
+              setDrawerOpen(true);
+            }}
+            className="lg:hidden rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100"
+          >
+            Cart{cartItemCount > 0 ? ` (${cartItemCount})` : ''}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('orders');
+              setDrawerOpen(true);
+            }}
+            className="lg:hidden rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100"
+          >
+            Orders{activeOrdersCount > 0 ? ` (${activeOrdersCount})` : ''}
+          </button>
           <button
             type="button"
             onClick={handleNewChat}
@@ -287,9 +516,9 @@ export function Chat({
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto p-4 grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <main className="flex-1 max-w-6xl w-full mx-auto p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-3 gap-4">
         <section className="lg:col-span-2 flex flex-col rounded-xl border border-stone-200 bg-stone-50/60 overflow-hidden">
-          <div className="flex-1 p-4 overflow-y-auto max-h-[70vh] space-y-3">
+          <div className="flex-1 p-3 sm:p-4 overflow-y-auto max-h-[70vh] space-y-3">
             {historyLoading ? (
               <div className="text-center py-12 text-stone-400 text-sm">Loading chat history…</div>
             ) : timeline.length === 0 ? (
@@ -326,6 +555,11 @@ export function Chat({
                   .filter(isTextUIPart)
                   .map((p) => p.text)
                   .join('');
+                const showPreviewControls =
+                  !isUser && m.id === lastAssistantMsgId && pendingConfirmation !== null;
+                const isHighValue = pendingConfirmation?.required_approvals === 2;
+                const stepNumber = pendingConfirmation ? pendingConfirmation.approvals + 1 : 1;
+
                 return (
                   <div key={item.key} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
                     <div
@@ -336,6 +570,46 @@ export function Chat({
                       }`}
                     >
                       {isUser ? <div>{text}</div> : <SafeMarkdown text={text} />}
+                      {showPreviewControls && pendingConfirmation && (
+                        <div className="mt-3 pt-2.5 border-t border-stone-100 space-y-2">
+                          {pendingExpired ? (
+                            <p className="text-xs text-amber-700">
+                              This preview has expired. Ask Genie for a fresh preview.
+                            </p>
+                          ) : (
+                            <>
+                              {isHighValue && (
+                                <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                                  Step {stepNumber} of 2: high-value order (above ₹2,000).{' '}
+                                  {stepNumber === 1
+                                    ? 'First confirmation required.'
+                                    : 'Final confirmation required.'}
+                                </p>
+                              )}
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  disabled={busy || actionInFlightRef.current}
+                                  onClick={() => handleConfirmationAction('yes')}
+                                  className="rounded-lg bg-orange-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-orange-700 disabled:opacity-50"
+                                >
+                                  {isHighValue
+                                    ? `Confirm (Step ${stepNumber} of 2)`
+                                    : 'Confirm'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy || actionInFlightRef.current}
+                                  onClick={() => handleConfirmationAction('no')}
+                                  className="rounded-lg border border-stone-300 bg-white px-3.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
                       {!isUser && <ToolTrace parts={m.parts} />}
                     </div>
                   </div>
@@ -343,11 +617,23 @@ export function Chat({
               })
             )}
             {streamError && (
-              <div className="rounded-lg bg-amber-50 text-amber-800 text-xs p-2">{streamError}</div>
+              <div className="rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs p-2.5">
+                {streamError}
+              </div>
             )}
-            {error && (
-              <div className="mt-3 rounded-lg bg-red-50 text-red-700 text-xs p-2.5">
-                {error.message}
+            {(historyError || chatErrorText) && (
+              <div
+                role="alert"
+                className="mt-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs p-2.5 flex items-center justify-between gap-2"
+              >
+                <span>{chatErrorText ?? historyError}</span>
+                <button
+                  type="button"
+                  onClick={handleSafeRetry}
+                  className="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100"
+                >
+                  Retry
+                </button>
               </div>
             )}
           </div>
@@ -355,128 +641,40 @@ export function Chat({
             <Composer
               disabled={busy}
               onSend={(text) => {
+                clearError();
                 void sendMessage({ text });
               }}
             />
           </div>
         </section>
 
-        <div className="space-y-3 min-w-0">
-          <div
-            role="tablist"
-            aria-label="Cart and Orders"
-            className="flex rounded-xl border border-stone-200 bg-stone-100 p-1 gap-1"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'cart'}
-              onClick={() => setActiveTab('cart')}
-              className={`flex-1 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
-                activeTab === 'cart'
-                  ? 'bg-white text-stone-900 shadow-sm'
-                  : 'text-stone-600 hover:text-stone-900'
-              }`}
-            >
-              Cart
-              {cart.items.length > 0 && (
-                <span className="ml-1.5 inline-flex items-center justify-center rounded-full bg-orange-100 text-orange-700 px-1.5 py-0.5 text-[10px] font-semibold">
-                  {cart.items.reduce((sum, i) => sum + i.quantity, 0)}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'orders'}
-              onClick={() => setActiveTab('orders')}
-              className={`flex-1 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
-                activeTab === 'orders'
-                  ? 'bg-white text-stone-900 shadow-sm'
-                  : 'text-stone-600 hover:text-stone-900'
-              }`}
-            >
-              Orders
-              {activeOrdersCount > 0 ? (
-                <span className="ml-1.5 inline-flex items-center justify-center rounded-full bg-orange-600 text-white px-1.5 py-0.5 text-[10px] font-semibold">
-                  {activeOrdersCount}
-                </span>
-              ) : sortedOrders.length > 0 ? (
-                <span className="ml-1.5 text-[10px] text-stone-400">({sortedOrders.length})</span>
-              ) : null}
-            </button>
-          </div>
-
-          {activeTab === 'cart' ? (
-            <CartPanel
-              cart={cart}
-              onSetQuantity={(id, qty) => {
-                void setQuantity(id, qty);
-              }}
-            />
-          ) : selectedOrder ? (
-            <OrderTracker
-              order={selectedOrder}
-              onBack={() => setSelectedOrderId(null)}
-              onNewOrder={() => {
-                setSelectedOrderId(null);
-                setActiveTab('cart');
-              }}
-            />
-          ) : (
-            <aside className="rounded-xl border border-stone-200 bg-white p-4 flex flex-col gap-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-semibold text-stone-900">Your Orders</h2>
-                {sortedOrders.length > 0 && (
-                  <span className="text-xs text-stone-400">{sortedOrders.length} total</span>
-                )}
-              </div>
-
-              {sortedOrders.length === 0 ? (
-                <p className="text-sm text-stone-500">No orders yet.</p>
-              ) : (
-                <ul className="divide-y divide-stone-100 max-h-[60vh] overflow-y-auto -mx-2 px-2">
-                  {sortedOrders.map((order) => (
-                    <li key={order.order_id} className="py-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedOrderId(order.order_id)}
-                        className="w-full text-left rounded-lg p-2 hover:bg-stone-50 transition-colors flex flex-col gap-1"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-sm font-medium text-stone-900 truncate min-w-0">
-                            {order.restaurant_name}
-                          </span>
-                          <span
-                            className={`text-[10px] rounded-full px-2 py-0.5 font-medium shrink-0 ${
-                              order.status === 'CANCELLED'
-                                ? 'bg-red-50 text-red-700'
-                                : order.status === 'DELIVERED'
-                                  ? 'bg-emerald-50 text-emerald-700'
-                                  : 'bg-orange-50 text-orange-700'
-                            }`}
-                          >
-                            {formatOrderStatus(order.status)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 text-xs text-stone-500">
-                          <span className="font-medium text-stone-700">₹{order.total}</span>
-                          <span className="truncate">
-                            {new Date(order.placed_at).toLocaleString([], {
-                              dateStyle: 'medium',
-                              timeStyle: 'short',
-                            })}
-                          </span>
-                        </div>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </aside>
-          )}
-        </div>
+        <div className="hidden lg:block min-w-0">{sidePanelContent}</div>
       </main>
+
+      {drawerOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden flex justify-end" role="dialog" aria-modal="true" aria-label="Cart and Orders">
+          <div
+            className="fixed inset-0 bg-black/40"
+            onClick={() => setDrawerOpen(false)}
+          />
+          <div className="relative z-10 w-full max-w-sm bg-stone-50 h-full shadow-xl flex flex-col">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-stone-200 bg-white">
+              <span className="font-semibold text-sm text-stone-900">
+                {activeTab === 'cart' ? 'Cart' : 'Orders'}
+              </span>
+              <button
+                type="button"
+                aria-label="Close drawer"
+                onClick={() => setDrawerOpen(false)}
+                className="rounded-lg px-2 py-1 text-sm text-stone-600 hover:bg-stone-100"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3">{sidePanelContent}</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

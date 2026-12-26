@@ -104,7 +104,7 @@ export async function handlePendingApproval(
       return {
         kind: 'needs_second_approval',
         message:
-          'The order total is above ₹2,000. Please confirm once more by replying "yes" to place the order.',
+          'Step 2 of 2: this order is above ₹2,000. Please confirm once more by clicking Confirm or replying "yes" to place the order.',
       };
     }
     return {

@@ -2,9 +2,15 @@ import type { Cart } from '../api';
 
 export function CartPanel({
   cart,
+  loading = false,
+  error = null,
+  onRetry,
   onSetQuantity,
 }: {
   cart: Cart;
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   onSetQuantity: (cartItemId: string, quantity: number) => void;
 }) {
   return (
@@ -18,7 +24,27 @@ export function CartPanel({
         )}
       </div>
 
-      {!cart.restaurant || cart.items.length === 0 ? (
+      {error && (
+        <div
+          role="alert"
+          className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-xs text-red-700 flex items-center justify-between gap-2"
+        >
+          <span>{error}</span>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="shrink-0 rounded border border-red-300 bg-white px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+
+      {loading && cart.items.length === 0 ? (
+        <p className="text-sm text-stone-400">Loading cart…</p>
+      ) : !cart.restaurant || cart.items.length === 0 ? (
         <p className="text-sm text-stone-500">Your cart is empty. Ask Genie to add something!</p>
       ) : (
         <>

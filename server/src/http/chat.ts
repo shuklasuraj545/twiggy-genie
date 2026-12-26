@@ -1,9 +1,10 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, gt } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
 import { createAuthMiddleware } from '../auth/middleware.js';
 import type { Database } from '../db/client.js';
-import { conversations, messages } from '../db/schema.js';
+import { confirmations, conversations, messages } from '../db/schema.js';
+import type { StoredConstraints } from '../domain/confirmation.js';
 import { DomainError } from '../domain/errors.js';
 import { runGenieChat } from '../agent/run.js';
 
@@ -45,7 +46,42 @@ export function createChatRouter(db: Database, getPort: () => number): Router {
       .where(eq(messages.conversationId, conv.id))
       .orderBy(asc(messages.createdAt));
 
-    res.json({ conversation: conv, messages: rows });
+    const stored = (conv.constraints ?? {}) as StoredConstraints;
+    let pendingConfirmation: {
+      id: string;
+      total: number;
+      expires_at: string;
+      approvals: number;
+      required_approvals: number;
+      requires_high_value_confirmation: boolean;
+    } | null = null;
+
+    if (stored.awaiting_confirmation_id) {
+      const [conf] = await db
+        .select()
+        .from(confirmations)
+        .where(
+          and(
+            eq(confirmations.id, stored.awaiting_confirmation_id),
+            eq(confirmations.userId, req.authContext!.user.id),
+            eq(confirmations.conversationId, conv.id),
+            eq(confirmations.status, 'PENDING'),
+            gt(confirmations.expiresAt, new Date()),
+          ),
+        );
+      if (conf) {
+        pendingConfirmation = {
+          id: conf.id,
+          total: conf.total,
+          expires_at: conf.expiresAt.toISOString(),
+          approvals: conf.approvals,
+          required_approvals: conf.requiredApprovals,
+          requires_high_value_confirmation: conf.total > 2000,
+        };
+      }
+    }
+
+    res.json({ conversation: conv, messages: rows, pendingConfirmation });
   });
 
   return router;
