@@ -84,6 +84,7 @@ export const orderOutputSchema = z.object({
   items: z.array(orderItemOutputSchema),
   total: z.number(),
   eta_minutes: z.number(),
+  status_note: z.string().optional(),
   placed_at: z.string(),
   history: z.array(z.object({ status: z.string(), at: z.string() })),
 });
@@ -151,6 +152,7 @@ export const getMenuOutputSchema = z.object({
   }),
   dishes: z.array(dishOutputSchema),
   hidden_count: z.number(),
+  hidden_reason: z.string().optional(),
   closed_message: z.string().optional(),
 });
 

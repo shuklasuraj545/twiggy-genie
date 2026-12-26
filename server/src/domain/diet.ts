@@ -88,7 +88,28 @@ export interface DishSafetyCheck {
   safe: boolean;
   dietOk: boolean;
   allergenOk: boolean;
+  matchedAllergens: string[];
   blockedReasons: string[];
+}
+
+export function formatAllergenSourceMessage(
+  matchedAllergens: readonly string[],
+  profileAllergens: readonly string[],
+  requestAllergens?: readonly string[],
+): string {
+  const profileSet = new Set<string>(normalizeAllergens(profileAllergens));
+  const requestSet = new Set<string>(normalizeAllergens(requestAllergens ?? []));
+
+  const parts = matchedAllergens.map((a) => {
+    const inProfile = profileSet.has(a);
+    const inRequest = requestSet.has(a);
+    if (inProfile && inRequest) return `${a} (from user's saved profile and this request)`;
+    if (inProfile) return `${a} (from user's saved profile)`;
+    if (inRequest) return `${a} (from this request)`;
+    return a;
+  });
+
+  return `Contains blocked allergen(s): ${parts.join(', ')}`;
 }
 
 export function checkDishSafety(
@@ -136,6 +157,7 @@ export function checkDishSafety(
     safe: dietOk && allergenOk,
     dietOk,
     allergenOk,
+    matchedAllergens,
     blockedReasons,
   };
 }

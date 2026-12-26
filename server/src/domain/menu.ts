@@ -21,6 +21,7 @@ export interface MenuResult {
   restaurant: SafeRestaurant & { eta_minutes: number };
   dishes: DishOutput[];
   hidden_count: number;
+  hidden_reason?: string;
   closed_message?: string;
 }
 
@@ -79,6 +80,10 @@ export async function getMenu(
 
   const safeRest = toSafeRestaurant(rest);
   const open = isRestaurantOpen(rest);
+  const hiddenReason =
+    hiddenCount > 0
+      ? `${hiddenCount} dish(es) hidden because of diet (${effective.diet}) or allergy rules (${effective.allergens.length > 0 ? effective.allergens.join(', ') : 'none'}).`
+      : undefined;
   return {
     restaurant: {
       ...safeRest,
@@ -87,6 +92,7 @@ export async function getMenu(
     },
     dishes: outputDishes,
     hidden_count: hiddenCount,
+    ...(hiddenReason ? { hidden_reason: hiddenReason } : {}),
     ...(open ? {} : { closed_message: `${safeRest.name} (${safeRest.restaurant_id}) is currently closed and cannot take orders.` }),
   };
 }

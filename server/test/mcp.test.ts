@@ -140,14 +140,20 @@ describe('MCP server and tools', () => {
         arguments: { confirmation_id: confId, confirm_high_value: true },
       });
       expect(placeRes.isError).toBeFalsy();
-      const orderId = (placeRes.structuredContent as { order: { order_id: string } }).order
-        .order_id;
+      const placedOrder = (
+        placeRes.structuredContent as { order: { order_id: string; status_note?: string } }
+      ).order;
+      const orderId = placedOrder.order_id;
+      expect(placedOrder.status_note).toMatch(/SIMULATED/);
 
       const trackRes = await client.callTool({
         name: 'track_order',
         arguments: { order_id: orderId },
       });
       expect(trackRes.isError).toBeFalsy();
+      expect(
+        (trackRes.structuredContent as { order: { status_note?: string } }).order.status_note,
+      ).toMatch(/SIMULATED/);
 
       const cancelRes = await client.callTool({
         name: 'cancel_order',
@@ -216,7 +222,21 @@ describe('MCP server and tools', () => {
           arguments: { dish_id: peanutDishId },
         });
         expect(blockedAllergen.isError).toBe(true);
-        expect(JSON.stringify(blockedAllergen.content)).toContain('ALLERGEN_BLOCKED');
+        const errText = JSON.stringify(blockedAllergen.content);
+        expect(errText).toContain('ALLERGEN_BLOCKED');
+        expect(errText).toContain("user's saved profile");
+      }
+
+      const menuRes = await client.callTool({
+        name: 'get_menu',
+        arguments: { restaurant_id: 'R001' },
+      });
+      const menuContent = menuRes.structuredContent as {
+        hidden_count: number;
+        hidden_reason?: string;
+      };
+      if (menuContent.hidden_count > 0) {
+        expect(menuContent.hidden_reason).toMatch(/diet|allergy/i);
       }
 
       const added = await client.callTool({

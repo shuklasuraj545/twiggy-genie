@@ -4,7 +4,7 @@ import { config } from '../config.js';
 import type { Database } from '../db/client.js';
 import { cartItems, carts, confirmations, dishes, restaurants } from '../db/schema.js';
 import { loadActiveCart, voidOpenConfirmations, type CartOutput } from './cart.js';
-import { checkDishSafety, mergeDietAndAllergens, type Diet } from './diet.js';
+import { checkDishSafety, formatAllergenSourceMessage, mergeDietAndAllergens, type Diet } from './diet.js';
 import { DomainError } from './errors.js';
 import { computeEtaMinutes, computeTravelMinutes, isRestaurantOpen } from './eta.js';
 import type { UserContext } from './search.js';
@@ -137,7 +137,16 @@ export async function validateCartForCheckout(
   for (const row of rows) {
     const safety = checkDishSafety(row, effective);
     if (!safety.allergenOk) {
-      throw new DomainError('ALLERGEN_BLOCKED', safety.blockedReasons.join('; '), {
+      const sourceMsg = formatAllergenSourceMessage(
+        safety.matchedAllergens,
+        user.allergens,
+        constraints.exclude_allergens,
+      );
+      const otherReasons = safety.blockedReasons.filter(
+        (r) => !r.startsWith('Contains blocked allergen(s):'),
+      );
+      const message = [otherReasons.join('; '), sourceMsg].filter(Boolean).join('; ');
+      throw new DomainError('ALLERGEN_BLOCKED', message, {
         dish_id: row.dishId,
       });
     }

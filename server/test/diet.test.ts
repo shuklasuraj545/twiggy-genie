@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkDishSafety,
+  formatAllergenSourceMessage,
   mergeDietAndAllergens,
   normalizeAllergens,
 } from '../src/domain/diet.js';
@@ -65,5 +66,17 @@ describe('diet and allergen rules', () => {
       { require_diet: 'jain' },
     );
     expect(stricter.diet).toBe('jain');
+  });
+
+  it('formats ALLERGEN_BLOCKED source clearly for profile, request, or both', () => {
+    expect(formatAllergenSourceMessage(['peanut'], ['peanut'], [])).toBe(
+      "Contains blocked allergen(s): peanut (from user's saved profile)",
+    );
+    expect(formatAllergenSourceMessage(['dairy'], [], ['dairy'])).toBe(
+      'Contains blocked allergen(s): dairy (from this request)',
+    );
+    expect(formatAllergenSourceMessage(['soy'], ['soy'], ['soy'])).toBe(
+      "Contains blocked allergen(s): soy (from user's saved profile and this request)",
+    );
   });
 });

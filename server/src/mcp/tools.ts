@@ -161,7 +161,7 @@ export function registerTools(
     {
       title: 'Place Order',
       description:
-        'Place the order using a confirmation_id from preview_order. Requires the user explicit yes to the preview.',
+        'Place the order using a confirmation_id from preview_order. Requires the user explicit yes to the preview. Order status is SIMULATED and runs faster than the real ETA for demo purposes.',
       inputSchema: placeOrderInputSchema,
       outputSchema: toPortableSchema(placeOrderOutputSchema),
       annotations: { destructiveHint: true },
@@ -178,7 +178,8 @@ export function registerTools(
     'track_order',
     {
       title: 'Track Order',
-      description: 'Get the current status and event history for an order.',
+      description:
+        'Get the current status and event history for an order. Status is SIMULATED and runs faster than the real ETA for demo purposes.',
       inputSchema: orderIdInputSchema,
       outputSchema: toPortableSchema(orderResultOutputSchema),
       annotations: { readOnlyHint: true },

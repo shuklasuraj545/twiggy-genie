@@ -24,8 +24,15 @@ export interface OrderOutput {
   }>;
   total: number;
   eta_minutes: number;
+  status_note: string;
   placed_at: string;
   history: Array<{ status: string; at: string }>;
+}
+
+function buildStatusNote(etaMinutes: number): string {
+  const step = config.SIM_STEP_SECONDS;
+  const totalSim = step * 4;
+  return `Order status is SIMULATED and runs faster than the real ETA (${etaMinutes} minutes) for demo purposes (advances every ${step}s, reaching DELIVERED in ~${totalSim}s).`;
 }
 
 async function formatOrder(
@@ -46,6 +53,7 @@ async function formatOrder(
     items: orderRow.items as OrderOutput['items'],
     total: orderRow.total,
     eta_minutes: orderRow.etaMinutes,
+    status_note: buildStatusNote(orderRow.etaMinutes),
     placed_at: orderRow.placedAt.toISOString(),
     history: events.map((e) => ({ status: e.status, at: e.at.toISOString() })),
   };
