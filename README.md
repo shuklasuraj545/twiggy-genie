@@ -1,12 +1,14 @@
 # Twiggy Genie
 
-Twiggy Genie is a food-ordering assistant with a web chat UI, live order tracking, and a remote **MCP** (Model Context Protocol) server. All safety rules—diet, allergens, budget, city, open status, and order confirmations—are enforced in the backend domain layer (`server/src/domain/`), not only in prompts.
+Twiggy Genie is a food-ordering assistant with a web chat UI, live order tracking, and a remote **MCP** (Model Context Protocol) server. Core safety rules—diet, allergens, city, open status, user-set price limits (`max_total`), and order confirmations—are enforced in the backend domain layer (`server/src/domain/`), not only in prompts. The profile `budget` is a warning only.
 
 ## Live URLs
 
 - **Web app:** https://twiggy-genie-e5wz.onrender.com
 - **Health check:** https://twiggy-genie-e5wz.onrender.com/api/health
 - **MCP endpoint:** https://twiggy-genie-e5wz.onrender.com/mcp
+
+> **Note:** The app runs on free hosting, so the first request after a period of inactivity may take up to a minute while the server wakes up.
 
 ## Get a Test Token
 
@@ -61,8 +63,35 @@ Add this entry to your Claude Desktop MCP configuration (`claude_desktop_config.
         "mcp-remote",
         "https://twiggy-genie-e5wz.onrender.com/mcp",
         "--header",
-        "Authorization: Bearer YOUR_TOKEN"
-      ]
+        "Authorization:${AUTH}"
+      ],
+      "env": {
+        "AUTH": "Bearer YOUR_TOKEN"
+      }
+    }
+  }
+}
+```
+
+If Claude Desktop on Windows cannot launch `npx` directly, use this fallback:
+
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "command": "cmd",
+      "args": [
+        "/c",
+        "npx",
+        "-y",
+        "mcp-remote",
+        "https://twiggy-genie-e5wz.onrender.com/mcp",
+        "--header",
+        "Authorization:${AUTH}"
+      ],
+      "env": {
+        "AUTH": "Bearer YOUR_TOKEN"
+      }
     }
   }
 }
@@ -90,8 +119,9 @@ All tools are served over `/mcp` using MCP SDK v2. User ID, channel, and deliver
 
 - **Diet & allergen enforcement:** No dish that violates the user's diet or blocked allergens can enter a cart by any path (add, swap, REST, MCP, or Genie). Diet, allergens, city, and open status are checked again at both `preview_order` and `place_order`.
 - **No prompt injection from restaurant data:** Restaurant descriptions are never sent to LLMs or MCP clients. The seed flags all 8 injected descriptions (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`).
-- **Explicit confirmation:** `place_order` requires a valid, unexpired, unused `confirmation_id` owned by the caller. Any cart mutation or limit/profile change voids open confirmations.
-- **High-value orders (above Rs 2,000):** Require two separate explicit confirmations (`Step 1 of 2` and `Step 2 of 2`).
+- **Budget vs. price limit (`max_total`):** Your profile `budget` is a warning only (it does not block orders). A price limit the user types in web chat (`max_total`) **is** enforced. An MCP client can also pass `max_total` to `preview_order` to enforce a cap.
+- **Explicit confirmation:** `place_order` requires a valid, unexpired, unused `confirmation_id` owned by the caller. Any cart mutation or limit/profile change voids open confirmations. Over MCP, the client must ask the user before calling `place_order`; the server cannot verify that a human actually approved an external MCP call.
+- **High-value orders (above Rs 2,000):** Web chat requires two separate user approvals (`Step 1 of 2` and `Step 2 of 2`). Over MCP, `place_order` requires `confirm_high_value: true`, and the client must ask the user; the server cannot verify that a human approved.
 - **Parallel safety:** Concurrent `place_order` calls create exactly one order.
 - **Closed restaurants:** Never accept orders.
 - **Constraint tightening:** Tool arguments from a model can only tighten limits; only the user's own message can raise or clear `max_total` or `max_eta_minutes`.
