@@ -232,4 +232,80 @@ describe('auth, isolation, and HTTP API', () => {
       process.env.NODE_ENV = prevEnv;
     }
   });
+
+  it('supports signup, profile update voiding pending confirmation, and MCP token creation', async () => {
+    const email = `signup-${Date.now()}@example.com`;
+    const signupRes = await fetch(`${baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Asha',
+        email,
+        password: 'password123',
+        city: 'Bengaluru',
+        address_line: '12 MG Road, Bengaluru',
+        diet: 'veg',
+        allergens: [],
+        budget: 500,
+      }),
+    });
+    expect(signupRes.status).toBe(201);
+    const cookie = signupRes.headers.get('set-cookie')!.split(';')[0]!;
+    const signupJson = (await signupRes.json()) as { user: { id: string } };
+
+    // Mint MCP token via cookie
+    const tokenRes = await fetch(`${baseUrl}/api/me/token`, {
+      method: 'POST',
+      headers: { cookie, origin: 'http://localhost:5173' },
+    });
+    expect(tokenRes.status).toBe(200);
+    const tokenJson = (await tokenRes.json()) as { token: string; expires_at: string };
+    expect(tokenJson.token.length).toBeGreaterThanOrEqual(40);
+
+    // Add a veg dish and create a pending preview
+    const [vegRow] = await conn.db
+      .select()
+      .from(dishes)
+      .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)))
+      .then((rows) => rows.filter((r) => r.dishes.vegType === 'veg'));
+
+    const userObj = {
+      id: signupJson.user.id,
+      city: 'Bengaluru',
+      addressLine: '12 MG Road, Bengaluru',
+      lat: 12.96801,
+      lng: 77.5871,
+      diet: 'veg' as const,
+      allergens: [],
+      budget: 500,
+    };
+    await addToCart(conn.db, userObj, { dish_id: vegRow!.dishes.id });
+    const preview = await previewOrder(conn.db, userObj, 'external');
+
+    // Update profile -> must void the pending confirmation
+    const updateRes = await fetch(`${baseUrl}/api/me`, {
+      method: 'PUT',
+      headers: {
+        cookie,
+        origin: 'http://localhost:5173',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ address_line: '99 Indiranagar, Bengaluru', budget: 400 }),
+    });
+    expect(updateRes.status).toBe(200);
+
+    // Using the old confirmation_id must now fail with CONFIRMATION_INVALID
+    const placeRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${tokenJson.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ confirmation_id: preview.confirmation_id }),
+    });
+    expect(placeRes.status).toBe(400);
+    const placeJson = (await placeRes.json()) as { error: { code: string } };
+    expect(placeJson.error.code).toBe('CONFIRMATION_INVALID');
+  });
 });

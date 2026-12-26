@@ -105,6 +105,48 @@ export async function loginEmail(email: string, password: string): Promise<UserP
   return data.user;
 }
 
+export interface SignupInput {
+  name: string;
+  email: string;
+  password: string;
+  city: string;
+  address_line: string;
+  diet: UserProfile['diet'];
+  allergens: string[];
+  budget: number;
+}
+
+export async function signup(input: SignupInput): Promise<UserProfile> {
+  const data = await requestJson<{ user: UserProfile }>('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return data.user;
+}
+
+export interface UpdateProfileInput {
+  name?: string;
+  city?: string;
+  address_line?: string;
+  diet?: UserProfile['diet'];
+  allergens?: string[];
+  budget?: number;
+}
+
+export async function updateProfile(input: UpdateProfileInput): Promise<UserProfile> {
+  const data = await requestJson<{ user: UserProfile }>('/api/me', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+  return data.user;
+}
+
+export async function createMcpToken(): Promise<{ token: string; expires_at: string }> {
+  return requestJson<{ token: string; expires_at: string }>('/api/me/token', {
+    method: 'POST',
+  });
+}
+
 export async function logout(): Promise<void> {
   await requestJson('/api/auth/logout', { method: 'POST' });
 }

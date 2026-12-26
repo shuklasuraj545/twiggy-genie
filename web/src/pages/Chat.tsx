@@ -7,7 +7,15 @@ import { Composer } from '../components/Composer';
 import { MessageList } from '../components/MessageList';
 import { useCart } from '../hooks/useCart';
 
-export function Chat({ user, onLogout }: { user: UserProfile; onLogout: () => void }) {
+export function Chat({
+  user,
+  onOpenProfile,
+  onLogout,
+}: {
+  user: UserProfile;
+  onOpenProfile: () => void;
+  onLogout: () => void;
+}) {
   const convIdRef = useRef<string | undefined>(undefined);
   const { cart, refresh, setQuantity } = useCart(true);
 
@@ -59,13 +67,22 @@ export function Chat({ user, onLogout }: { user: UserProfile; onLogout: () => vo
             {user.allergens.length > 0 ? ` · no ${user.allergens.join(', ')}` : ''} · budget ₹{user.budget}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => void logout().then(onLogout)}
-          className="text-xs text-stone-600 hover:text-stone-900"
-        >
-          Sign out
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            className="text-xs font-medium text-stone-700 hover:text-stone-900"
+          >
+            Profile
+          </button>
+          <button
+            type="button"
+            onClick={() => void logout().then(onLogout)}
+            className="text-xs text-stone-600 hover:text-stone-900"
+          >
+            Sign out
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto p-4 grid grid-cols-1 lg:grid-cols-3 gap-4">

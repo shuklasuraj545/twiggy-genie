@@ -4,9 +4,11 @@ import { DemoPresets } from '../components/DemoPresets';
 
 export function Login({
   onAuth,
+  onGoSignup,
   initialError,
 }: {
   onAuth: (user: UserProfile) => void;
+  onGoSignup: () => void;
   initialError?: string | null;
 }) {
   const [email, setEmail] = useState('');
@@ -72,6 +74,17 @@ export function Login({
             Sign in
           </button>
         </form>
+
+        <div className="text-center text-xs text-stone-600 pt-2 border-t border-stone-100">
+          New to Twiggy Genie?{' '}
+          <button
+            type="button"
+            onClick={onGoSignup}
+            className="text-orange-600 font-medium hover:underline"
+          >
+            Create an account
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { createAuthMiddleware } from '../auth/middleware.js';
 import { createApiToken } from '../auth/tokens.js';
 import type { Database } from '../db/client.js';
-import { users } from '../db/schema.js';
+import { conversations, users } from '../db/schema.js';
+import { voidOpenConfirmations } from '../domain/cart.js';
 import { DIETS, normalizeAllergens } from '../domain/diet.js';
 import { CITY_DEFAULT_POINTS, normalizeCity } from '../domain/eta.js';
 
@@ -68,24 +69,47 @@ export function createProfileRouter(db: Database): Router {
     if (body.lat !== undefined) updates.lat = body.lat;
     if (body.lng !== undefined) updates.lng = body.lng;
 
-    const [updated] = await db
-      .update(users)
-      .set(updates)
-      .where(eq(users.id, req.authContext!.user.id))
-      .returning();
+    const userId = req.authContext!.user.id;
+    const updated = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(users)
+        .set(updates)
+        .where(eq(users.id, userId))
+        .returning();
+
+      // Any profile change voids open order confirmations and clears awaiting_confirmation_id.
+      await voidOpenConfirmations(tx as unknown as Database, userId);
+
+      const userConvs = await tx
+        .select({ id: conversations.id, constraints: conversations.constraints })
+        .from(conversations)
+        .where(eq(conversations.userId, userId));
+      for (const conv of userConvs) {
+        const c = (conv.constraints ?? {}) as Record<string, unknown>;
+        if ('awaiting_confirmation_id' in c) {
+          const { awaiting_confirmation_id: _, ...rest } = c;
+          await tx
+            .update(conversations)
+            .set({ constraints: rest })
+            .where(eq(conversations.id, conv.id));
+        }
+      }
+
+      return row!;
+    });
 
     res.json({
       user: {
-        id: updated!.id,
-        email: updated!.email,
-        name: updated!.name,
-        city: updated!.city,
-        address_line: updated!.addressLine,
-        lat: updated!.lat,
-        lng: updated!.lng,
-        diet: updated!.diet,
-        allergens: updated!.allergens,
-        budget: updated!.budget,
+        id: updated.id,
+        email: updated.email,
+        name: updated.name,
+        city: updated.city,
+        address_line: updated.addressLine,
+        lat: updated.lat,
+        lng: updated.lng,
+        diet: updated.diet,
+        allergens: updated.allergens,
+        budget: updated.budget,
       },
     });
   });
