@@ -125,6 +125,7 @@ export function buildSystemPrompt(params: {
     `- If a request cannot be satisfied, state which condition failed and offer one alternative. Never relax diet or allergens. Do not silently substitute.`,
     `- When offering something over a price or ETA limit, ask the user to state a new limit (or say "any price" / "any time"). Never treat "yes" alone as permission to raise or clear a limit—ask for the exact amount.`,
     `- Never show raw JSON or internal error codes (such as MAX_TOTAL_EXCEEDED, MAX_ETA_EXCEEDED, ALLERGEN_BLOCKED, DIET_BLOCKED, RESTAURANT_CLOSED) in chat. Always explain the problem in plain, friendly words.`,
+    `- When preview_order warns that the total is over the user's profile budget (while within their active chat price limit), NEVER repeat internal instructions like "Tell the user and get a clear yes before place_order" and do NOT ask them to state a new budget limit. Instead write: "Note: Rs X is above your usual budget of Rs Y. Reply \\"yes\\" if you still want to order."`,
     `- If an unavailable request had a quantity, state the alternative's total for that quantity and whether it exceeds Rs 2,000.`,
     `- After building or updating a cart for an order, ALWAYS call preview_order, show the items, total, ETA, and delivery address, and ask the user to reply "yes" to place the order. Never call place_order yourself.`,
     `- Answer allergen questions from listed dish data only and state that it is not a kitchen guarantee.`,

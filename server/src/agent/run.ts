@@ -128,6 +128,14 @@ export function formatToolErrorMessage(rawText: string | undefined, fallback: st
   return trimmed;
 }
 
+export function formatPreviewWarningForUser(warning: string): string {
+  const match = warning.match(/^Total Rs (\d+) is over the user's budget of Rs (\d+)\./i);
+  if (match?.[1] && match[2]) {
+    return `Rs ${match[1]} is above your usual budget of Rs ${match[2]}. Reply "yes" if you still want to order.`;
+  }
+  return warning;
+}
+
 export function sanitizeSearchArgs(
   args: Record<string, unknown>,
   userMessage: string,
@@ -797,10 +805,16 @@ export async function runGenieChat(params: {
         ? 'Updated your price limit to **no limit**.'
         : `Updated your price limit to **Rs ${extracted.max_total}**.`;
       const warningsText =
-        sc?.warnings && sc.warnings.length > 0 ? `\n\nNote: ${sc.warnings.join(' ')}` : '';
+        sc?.warnings && sc.warnings.length > 0
+          ? `\n\nNote: ${sc.warnings.map(formatPreviewWarningForUser).join(' ')}`
+          : '';
+      const hasBudgetWarning =
+        sc?.warnings?.some((w) => /^Total Rs \d+ is over the user's budget of Rs \d+\./i.test(w)) ??
+        false;
+      const closingPrompt = hasBudgetWarning ? '' : '\n\nPlease reply **"yes"** to place the order.';
       const reply = prevObj.isError
         ? `${limitPrefix} ${formatToolErrorMessage(prevObj.content?.[0]?.text, 'Could not preview the order. Please check your cart.')}`
-        : `${limitPrefix} Here is a fresh order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:\n\n- **Items:** ${(sc?.cart?.items ?? []).map((i) => `${i.name} x${i.quantity} (Rs ${i.line_total})`).join(', ')}\n- **Total:** Rs ${sc?.total ?? ''}\n- **ETA:** ${sc?.cart?.eta_minutes ?? ''} minutes\n- **Delivery Address:** ${sc?.delivery_address?.address_line ?? user.addressLine}${warningsText}\n\nPlease reply **"yes"** to place the order.`;
+        : `${limitPrefix} Here is a fresh order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:\n\n- **Items:** ${(sc?.cart?.items ?? []).map((i) => `${i.name} x${i.quantity} (Rs ${i.line_total})`).join(', ')}\n- **Total:** Rs ${sc?.total ?? ''}\n- **ETA:** ${sc?.cart?.eta_minutes ?? ''} minutes\n- **Delivery Address:** ${sc?.delivery_address?.address_line ?? user.addressLine}${warningsText}${closingPrompt}`;
 
       await db.insert(messages).values({
         conversationId: convId,

@@ -9,6 +9,7 @@ import { buildSystemPrompt } from '../src/agent/prompt.js';
 import {
   filterToolsForUserMessage,
   formatAgentError,
+  formatPreviewWarningForUser,
   formatToolErrorMessage,
   sanitizeSearchArgs,
 } from '../src/agent/run.js';
@@ -288,5 +289,19 @@ describe('constraint extraction and merging', () => {
     expect(friendly).toContain('Rs 858');
     expect(friendly).toContain('Rs 300');
     expect(friendly.toLowerCase()).toContain('new price limit');
+  });
+
+  it('rewrites internal MCP over-budget warning for web chat users without leaking instructions', () => {
+    const mcpWarning =
+      "Total Rs 544 is over the user's budget of Rs 500. Tell the user and get a clear yes before place_order.";
+    const userText = formatPreviewWarningForUser(mcpWarning);
+    expect(userText).toBe(
+      'Rs 544 is above your usual budget of Rs 500. Reply "yes" if you still want to order.',
+    );
+    expect(userText).not.toContain('Tell the user');
+    expect(userText).not.toContain('place_order');
+
+    // Other warnings pass through unchanged
+    expect(formatPreviewWarningForUser('Rain delay expected.')).toBe('Rain delay expected.');
   });
 });
