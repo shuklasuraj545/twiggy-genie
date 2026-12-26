@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { createApiToken } from '../src/auth/tokens.js';
 import { createDbConnection, type DbConnection } from '../src/db/client.js';
-import { dishes, restaurants } from '../src/db/schema.js';
+import { conversations, dishes, messages, restaurants } from '../src/db/schema.js';
 import { addToCart } from '../src/domain/cart.js';
 import { previewOrder } from '../src/domain/confirmation.js';
 import { placeOrder } from '../src/domain/orders.js';
@@ -307,5 +307,34 @@ describe('auth, isolation, and HTTP API', () => {
     expect(placeRes.status).toBe(400);
     const placeJson = (await placeRes.json()) as { error: { code: string } };
     expect(placeJson.error.code).toBe('CONFIRMATION_INVALID');
+  });
+
+  it('isolates GET /api/conversations/:id so users can only load their own conversations', async () => {
+    const userA = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'veg' });
+    const userB = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'veg' });
+    const { token: tokenA } = await createApiToken(conn.db, userA.id, 'external', 3600);
+    const { token: tokenB } = await createApiToken(conn.db, userB.id, 'external', 3600);
+
+    const [conv] = await conn.db
+      .insert(conversations)
+      .values({ userId: userA.id, constraints: {} })
+      .returning();
+    await conn.db.insert(messages).values({
+      conversationId: conv!.id,
+      role: 'user',
+      parts: { role: 'user', content: 'hello genie' },
+    });
+
+    const ownRes = await fetch(`${baseUrl}/api/conversations/${conv!.id}`, {
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(ownRes.status).toBe(200);
+    const ownJson = (await ownRes.json()) as { messages: Array<{ role: string }> };
+    expect(ownJson.messages).toHaveLength(1);
+
+    const otherRes = await fetch(`${baseUrl}/api/conversations/${conv!.id}`, {
+      headers: { authorization: `Bearer ${tokenB}` },
+    });
+    expect(otherRes.status).toBe(404);
   });
 });

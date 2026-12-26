@@ -167,6 +167,29 @@ export async function cancelOrderApi(orderId: string): Promise<Order> {
   return data.order;
 }
 
+export interface SavedMessage {
+  id: string;
+  role: string;
+  parts: unknown;
+  createdAt: string;
+}
+
+export interface SavedConversationResponse {
+  conversation: { id: string; userId: string; constraints: Record<string, unknown> };
+  messages: SavedMessage[];
+}
+
+export async function fetchConversation(
+  conversationId: string,
+): Promise<SavedConversationResponse | null> {
+  const res = await fetch(`/api/conversations/${conversationId}`, {
+    credentials: 'include',
+  });
+  if (res.status === 404 || res.status === 401) return null;
+  if (!res.ok) throw new Error('Failed to load conversation history');
+  return (await res.json()) as SavedConversationResponse;
+}
+
 export async function createMcpToken(): Promise<{ token: string; expires_at: string }> {
   return requestJson<{ token: string; expires_at: string }>('/api/me/token', {
     method: 'POST',
