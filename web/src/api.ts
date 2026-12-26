@@ -141,6 +141,32 @@ export async function updateProfile(input: UpdateProfileInput): Promise<UserProf
   return data.user;
 }
 
+export interface OrderItem {
+  dish_id: string;
+  name: string;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+}
+
+export interface Order {
+  order_id: string;
+  status: string;
+  restaurant_name: string;
+  items: OrderItem[];
+  total: number;
+  eta_minutes: number;
+  placed_at: string;
+  history: Array<{ status: string; at: string }>;
+}
+
+export async function cancelOrderApi(orderId: string): Promise<Order> {
+  const data = await requestJson<{ order: Order }>(`/api/orders/${orderId}/cancel`, {
+    method: 'POST',
+  });
+  return data.order;
+}
+
 export async function createMcpToken(): Promise<{ token: string; expires_at: string }> {
   return requestJson<{ token: string; expires_at: string }>('/api/me/token', {
     method: 'POST',

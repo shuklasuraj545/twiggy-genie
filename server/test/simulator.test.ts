@@ -1,5 +1,8 @@
+import type { AddressInfo } from 'node:net';
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApp } from '../src/app.js';
+import { createSession, SESSION_COOKIE_NAME } from '../src/auth/session.js';
 import { createDbConnection, type DbConnection } from '../src/db/client.js';
 import { dishes, restaurants } from '../src/db/schema.js';
 import { addToCart } from '../src/domain/cart.js';
@@ -90,5 +93,68 @@ describe('order simulator and cancellation', () => {
 
     const cancelled = await cancelOrder(conn.db, user, placed.order.order_id);
     expect(cancelled.order.status).toBe('CANCELLED');
+  });
+
+  it('streams only the authenticated user orders over SSE and emits live transitions', async () => {
+    const userA = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'nonveg' });
+    const userB = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'nonveg' });
+    const sessionA = await createSession(conn.db, userA.id);
+    const sessionB = await createSession(conn.db, userB.id);
+
+    const [row] = await conn.db
+      .select()
+      .from(dishes)
+      .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)));
+
+    await addToCart(conn.db, userA, { dish_id: row!.dishes.id });
+    const preview = await previewOrder(conn.db, userA, 'external');
+    const placed = await placeOrder(conn.db, userA, 'external', {
+      confirmation_id: preview.confirmation_id,
+    });
+
+    const { app } = createApp(conn.db);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const addr = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // User B's snapshot must NOT contain User A's order
+      const abortB = new AbortController();
+      const resB = await fetch(`${baseUrl}/api/orders/stream`, {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${sessionB}` },
+        signal: abortB.signal,
+      });
+      const readerB = resB.body!.getReader();
+      const chunkB = await readerB.read();
+      const textB = new TextDecoder().decode(chunkB.value);
+      expect(textB).toContain('event: snapshot');
+      expect(textB).not.toContain(placed.order.order_id);
+      abortB.abort();
+
+      // User A's snapshot MUST contain their order and receive live ACCEPTED transition
+      const abortA = new AbortController();
+      const resA = await fetch(`${baseUrl}/api/orders/stream`, {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${sessionA}` },
+        signal: abortA.signal,
+      });
+      const readerA = resA.body!.getReader();
+      const decoder = new TextDecoder();
+      const snapChunk = await readerA.read();
+      const snapText = decoder.decode(snapChunk.value);
+      expect(snapText).toContain(placed.order.order_id);
+
+      const sim = new OrderSimulator(conn.db, { stepSeconds: 30 });
+      await sim.tick(new Date(Date.now() + 60_000));
+
+      const updChunk = await readerA.read();
+      const updText = decoder.decode(updChunk.value);
+      expect(updText).toContain('event: order_update');
+      expect(updText).toContain('ACCEPTED');
+      abortA.abort();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
