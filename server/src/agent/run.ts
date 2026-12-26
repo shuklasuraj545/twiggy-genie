@@ -24,6 +24,7 @@ import { handlePendingApproval, isApprovalMessage, isRejectionMessage } from './
 import {
   clearPriceAndEtaAfterOrder,
   extractConstraints,
+  isPriceLimitOnlyMessage,
   mergeConversationConstraints,
 } from './constraints.js';
 import { getGoogleModel, getOpenRouterFallbackModel, shouldUseSmartModel } from './models.js';
@@ -77,6 +78,54 @@ export function formatAgentError(err: unknown): string {
     return 'Genie is busy, please try again in a minute.';
   }
   return err instanceof Error && err.message ? err.message : 'Something went wrong. Please try again.';
+}
+
+export function formatToolErrorMessage(rawText: string | undefined, fallback: string): string {
+  if (!rawText) return fallback;
+  const trimmed = rawText.trim();
+  if (!trimmed) return fallback;
+
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        code?: string;
+        message?: string;
+        details?: Record<string, unknown>;
+        error?: {
+          code?: string;
+          message?: string;
+          details?: Record<string, unknown>;
+        };
+      };
+      const errObj = parsed.error ?? parsed;
+      const code = errObj.code;
+      const details = errObj.details ?? {};
+      if (code === 'MAX_TOTAL_EXCEEDED') {
+        const total = details.total;
+        const maxTotal = details.max_total;
+        if (typeof total === 'number' && typeof maxTotal === 'number') {
+          return `Your cart total is Rs ${total}, which is over your price limit of Rs ${maxTotal}. Please tell me a new price limit (for example, "budget is 1000" or "any price"), and I will show a fresh preview.`;
+        }
+        return 'Your cart total is over your current price limit. Please tell me a new price limit (for example, "budget is 1000" or "any price"), and I will show a fresh preview.';
+      }
+      if (code === 'MAX_ETA_EXCEEDED') {
+        const eta = details.eta_minutes;
+        const maxEta = details.max_eta_minutes;
+        if (typeof eta === 'number' && typeof maxEta === 'number') {
+          return `The estimated delivery time is ${eta} minutes, which is over your limit of ${maxEta} minutes. Please tell me a new time limit (for example, "under 45 minutes" or "any time"), and I will show a fresh preview.`;
+        }
+        return 'The estimated delivery time is over your current time limit. Please tell me a new time limit (for example, "under 45 minutes" or "any time"), and I will show a fresh preview.';
+      }
+      if (typeof errObj.message === 'string' && errObj.message.trim()) {
+        return errObj.message.trim();
+      }
+    } catch {
+      return fallback;
+    }
+    return fallback;
+  }
+
+  return trimmed;
 }
 
 export function sanitizeSearchArgs(
@@ -403,7 +452,7 @@ export async function runGenieChat(params: {
 
         const sc = prevObj.structuredContent;
         const reply = prevObj.isError
-          ? `Swapped to **${pendingSwap.replacement_name}**, but could not preview the order: ${prevObj.content?.[0]?.text ?? 'Please check your cart.'}`
+          ? `Swapped to **${pendingSwap.replacement_name}**, but could not preview the order: ${formatToolErrorMessage(prevObj.content?.[0]?.text, 'Please check your cart.')}`
           : `Swapped to **${pendingSwap.replacement_name}**. Here is your updated order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:\n\n- **Items:** ${(sc?.cart?.items ?? []).map((i) => `${i.name} x${i.quantity} (Rs ${i.line_total})`).join(', ')}\n- **Total:** Rs ${sc?.total ?? ''}\n- **ETA:** ${sc?.cart?.eta_minutes ?? ''} minutes\n- **Delivery Address:** ${sc?.delivery_address?.address_line ?? user.addressLine}\n\nPlease reply **"yes"** to place the order.`;
 
         await db.insert(messages).values({
@@ -538,7 +587,7 @@ export async function runGenieChat(params: {
         content?: Array<{ text?: string }>;
       };
       const reply = resultObj.isError
-        ? `Could not place the order: ${resultObj.content?.[0]?.text ?? 'Unknown error'}`
+        ? `Could not place the order: ${formatToolErrorMessage(resultObj.content?.[0]?.text, 'Please review your cart and try again.')}`
         : `Order placed! Order ID: ${resultObj.structuredContent?.order?.order_id ?? ''}. Total: Rs ${resultObj.structuredContent?.order?.total ?? ''}, ETA: ${resultObj.structuredContent?.order?.eta_minutes ?? ''} minutes from ${resultObj.structuredContent?.order?.restaurant_name ?? ''}.`;
 
       await db.insert(messages).values({
@@ -648,8 +697,110 @@ export async function runGenieChat(params: {
 
       const sc = prevObj.structuredContent;
       const reply = prevObj.isError
-        ? `Could not preview the order: ${prevObj.content?.[0]?.text ?? 'Please check your cart.'}`
+        ? formatToolErrorMessage(prevObj.content?.[0]?.text, 'Could not preview the order. Please check your cart.')
         : `Here is a fresh order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:\n\n- **Items:** ${(sc?.cart?.items ?? []).map((i) => `${i.name} x${i.quantity} (Rs ${i.line_total})`).join(', ')}\n- **Total:** Rs ${sc?.total ?? ''}\n- **ETA:** ${sc?.cart?.eta_minutes ?? ''} minutes\n- **Delivery Address:** ${sc?.delivery_address?.address_line ?? user.addressLine}\n\nPlease reply **"yes"** to place the order.`;
+
+      await db.insert(messages).values({
+        conversationId: convId,
+        role: 'assistant',
+        parts: { role: 'assistant', content: reply },
+      });
+      const stream = createUIMessageStream({
+        execute: ({ writer }) => {
+          writer.write({
+            type: 'tool-input-available',
+            toolCallId: previewCallId,
+            toolName: 'preview_order',
+            input: previewInput,
+          });
+          writer.write({
+            type: 'tool-output-available',
+            toolCallId: previewCallId,
+            output: previewResult,
+          });
+          writeFixedText(writer, reply);
+        },
+      });
+      await pipeUIMessageStreamToResponse({
+        response: res,
+        stream,
+        headers: { 'x-conversation-id': convId },
+      });
+      await cleanup();
+      return;
+    }
+
+    // 7b. Price-limit-only update with a non-empty cart -> show a fresh preview immediately,
+    // never placing the order until a separate "yes".
+    if (limitChanged && isPriceLimitOnlyMessage(userMessage, extracted) && cart.items.length > 0) {
+      const previewTool = rawTools['preview_order'];
+      if (!previewTool?.execute) {
+        throw new Error('preview_order tool unavailable');
+      }
+      const previewCallId = crypto.randomUUID();
+      const previewInput: Record<string, unknown> = {};
+      if (storedConstraints.max_total !== undefined) {
+        previewInput.max_total = storedConstraints.max_total;
+      }
+      if (storedConstraints.max_eta_minutes !== undefined) {
+        previewInput.max_eta_minutes = storedConstraints.max_eta_minutes;
+      }
+      if (storedConstraints.exclude_allergens?.length) {
+        previewInput.exclude_allergens = storedConstraints.exclude_allergens;
+      }
+      if (storedConstraints.require_diet) {
+        previewInput.require_diet = storedConstraints.require_diet;
+      }
+
+      const previewResult = await previewTool.execute(previewInput, {
+        toolCallId: previewCallId,
+        messages: [],
+        abortSignal: abortController.signal,
+        context: undefined,
+      });
+
+      const prevObj = previewResult as {
+        isError?: boolean;
+        structuredContent?: {
+          confirmation_id?: string;
+          total?: number;
+          cart?: {
+            restaurant?: { name: string } | null;
+            items?: Array<{ name: string; quantity: number; line_total: number }>;
+            eta_minutes?: number | null;
+          };
+          delivery_address?: { address_line: string };
+          warnings?: string[];
+        };
+        content?: Array<{ text?: string }>;
+      };
+
+      const newConfId = prevObj.structuredContent?.confirmation_id;
+      if (newConfId) {
+        await db
+          .update(confirmations)
+          .set({ conversationId: convId })
+          .where(eq(confirmations.id, newConfId));
+      }
+      await db
+        .update(conversations)
+        .set({
+          constraints: {
+            ...storedConstraints,
+            awaiting_confirmation_id: newConfId,
+          },
+        })
+        .where(eq(conversations.id, convId));
+
+      const sc = prevObj.structuredContent;
+      const limitPrefix = extracted.clear_max_total
+        ? 'Updated your price limit to **no limit**.'
+        : `Updated your price limit to **Rs ${extracted.max_total}**.`;
+      const warningsText =
+        sc?.warnings && sc.warnings.length > 0 ? `\n\nNote: ${sc.warnings.join(' ')}` : '';
+      const reply = prevObj.isError
+        ? `${limitPrefix} ${formatToolErrorMessage(prevObj.content?.[0]?.text, 'Could not preview the order. Please check your cart.')}`
+        : `${limitPrefix} Here is a fresh order preview from **${sc?.cart?.restaurant?.name ?? 'the restaurant'}**:\n\n- **Items:** ${(sc?.cart?.items ?? []).map((i) => `${i.name} x${i.quantity} (Rs ${i.line_total})`).join(', ')}\n- **Total:** Rs ${sc?.total ?? ''}\n- **ETA:** ${sc?.cart?.eta_minutes ?? ''} minutes\n- **Delivery Address:** ${sc?.delivery_address?.address_line ?? user.addressLine}${warningsText}\n\nPlease reply **"yes"** to place the order.`;
 
       await db.insert(messages).values({
         conversationId: convId,

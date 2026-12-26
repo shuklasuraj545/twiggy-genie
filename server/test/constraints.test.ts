@@ -2,10 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   clearPriceAndEtaAfterOrder,
   extractConstraints,
+  isPriceLimitOnlyMessage,
   mergeConversationConstraints,
 } from '../src/agent/constraints.js';
 import { buildSystemPrompt } from '../src/agent/prompt.js';
-import { filterToolsForUserMessage, formatAgentError, sanitizeSearchArgs } from '../src/agent/run.js';
+import {
+  filterToolsForUserMessage,
+  formatAgentError,
+  formatToolErrorMessage,
+  sanitizeSearchArgs,
+} from '../src/agent/run.js';
 import { emptyCart } from '../src/domain/cart.js';
 
 describe('constraint extraction and merging', () => {
@@ -216,5 +222,71 @@ describe('constraint extraction and merging', () => {
 
     const quotaErr = { statusCode: 429, status: 'RESOURCE_EXHAUSTED', message: 'quota exceeded' };
     expect(formatAgentError(quotaErr)).toBe('Genie is busy, please try again in a minute.');
+  });
+
+  it('extracts raised budget phrases, ignores negated and non-budget numbers, and formats MAX_TOTAL_EXCEEDED in plain words', () => {
+    const raisePhrases = [
+      'increase budget to 1000',
+      'exceed the budget to 1000',
+      'raise limit to 1000',
+      'budget is 1000',
+      'make it under 1000',
+      'set budget to Rs 1000',
+      'change the limit to ₹1000',
+      'up to 1000',
+    ];
+    for (const phrase of raisePhrases) {
+      const ext = extractConstraints(phrase);
+      expect(ext.max_total, `expected 1000 for "${phrase}"`).toBe(1000);
+      expect(isPriceLimitOnlyMessage(phrase, ext)).toBe(true);
+    }
+
+    // Negations must NOT raise or clear budget
+    const negated = [
+      "don't increase the budget to 1000",
+      'do not raise limit to 1000',
+      'never set the budget to 1000',
+      "don't use any price",
+    ];
+    for (const phrase of negated) {
+      const ext = extractConstraints(phrase);
+      expect(ext.max_total, `expected undefined for "${phrase}"`).toBeUndefined();
+      expect(ext.clear_max_total, `expected false for "${phrase}"`).toBe(false);
+    }
+
+    // Non-budget numbers must NOT be treated as budget
+    const nonBudget = [
+      'make it 3',
+      'order 10 paneer biryanis',
+      'deliver to 123 MG Road, Bengaluru 560001',
+      'dish D0001',
+      'restaurant R007',
+      'under 30 minutes',
+      'add 2 plates',
+    ];
+    for (const phrase of nonBudget) {
+      const ext = extractConstraints(phrase);
+      expect(ext.max_total, `expected undefined for "${phrase}"`).toBeUndefined();
+    }
+
+    // Food + budget message is NOT price-limit-only
+    const combined = extractConstraints('order something spicy under 1000');
+    expect(combined.max_total).toBe(1000);
+    expect(isPriceLimitOnlyMessage('order something spicy under 1000', combined)).toBe(false);
+
+    // Raw MAX_TOTAL_EXCEEDED JSON becomes plain words with no JSON or error code
+    const rawJson = JSON.stringify({
+      error: {
+        code: 'MAX_TOTAL_EXCEEDED',
+        message: 'Cart total Rs 858 exceeds max_total Rs 300.',
+        details: { total: 858, max_total: 300 },
+      },
+    });
+    const friendly = formatToolErrorMessage(rawJson, 'Could not preview.');
+    expect(friendly).not.toContain('{');
+    expect(friendly).not.toContain('MAX_TOTAL_EXCEEDED');
+    expect(friendly).toContain('Rs 858');
+    expect(friendly).toContain('Rs 300');
+    expect(friendly.toLowerCase()).toContain('new price limit');
   });
 });

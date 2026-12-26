@@ -5,6 +5,10 @@ import {
   isApprovalMessage,
   isRejectionMessage,
 } from '../src/agent/approval.js';
+import {
+  extractConstraints,
+  mergeConversationConstraints,
+} from '../src/agent/constraints.js';
 import { createDbConnection, type DbConnection } from '../src/db/client.js';
 import { conversations, dishes, orders, restaurants } from '../src/db/schema.js';
 import { addToCart, voidOpenConfirmations } from '../src/domain/cart.js';
@@ -195,5 +199,67 @@ describe('approval matching and pending confirmation flow', () => {
     // Instead, server issues a fresh preview with a new confirmation_id
     const preview2 = await previewOrder(conn.db, user, 'genie', { conversation_id: conv!.id });
     expect(preview2.confirmation_id).not.toBe(preview1.confirmation_id);
+  });
+
+  it('never raises limit or places an order on "yes" alone; raising limit to 1000 requires a fresh preview and separate "yes"', async () => {
+    const user = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'veg', budget: 1500 });
+    const [row] = await conn.db
+      .select()
+      .from(dishes)
+      .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+      .where(and(eq(restaurants.city, 'Bengaluru'), eq(restaurants.isOpen, true)))
+      .then((rows) => rows.filter((r) => r.dishes.vegType === 'veg' && r.dishes.price >= 200 && r.dishes.price <= 300));
+
+    const [conv] = await conn.db
+      .insert(conversations)
+      .values({ userId: user.id, constraints: { max_total: 300 } })
+      .returning();
+
+    // 3 portions -> total between 600 and 900, exceeding max_total=300
+    await addToCart(conn.db, user, { dish_id: row!.dishes.id, quantity: 3 });
+
+    // preview_order with max_total=300 must reject with MAX_TOTAL_EXCEEDED
+    await expect(
+      previewOrder(conn.db, user, 'genie', { conversation_id: conv!.id, max_total: 300 }),
+    ).rejects.toMatchObject({ code: 'MAX_TOTAL_EXCEEDED' });
+
+    // "yes" alone does not raise the limit or approve any order
+    const yesOutcome = await handlePendingApproval(conn.db, user, conv!.id, 'yes', undefined);
+    expect(yesOutcome.kind).toBe('none');
+
+    // User says "exceed the budget to 1000" -> constraint updates to 1000, limitChanged=true
+    const merged = mergeConversationConstraints(
+      { max_total: 300 },
+      extractConstraints('exceed the budget to 1000'),
+    );
+    expect(merged.limitChanged).toBe(true);
+    expect(merged.next.max_total).toBe(1000);
+
+    // Fresh preview succeeds at 1000, and still no order is placed yet
+    const freshPreview = await previewOrder(conn.db, user, 'genie', {
+      conversation_id: conv!.id,
+      max_total: merged.next.max_total,
+    });
+    expect(freshPreview.confirmation_id).toBeTruthy();
+
+    const [orderCountBeforeYes] = await conn.db
+      .select({ value: count() })
+      .from(orders)
+      .where(eq(orders.userId, user.id));
+    expect(orderCountBeforeYes?.value).toBe(0);
+
+    // Separate "yes" now approves that fresh preview
+    const approved = await handlePendingApproval(
+      conn.db,
+      user,
+      conv!.id,
+      'yes',
+      freshPreview.confirmation_id,
+    );
+    expect(approved).toEqual({
+      kind: 'approved',
+      confirmationId: freshPreview.confirmation_id,
+      confirmHighValue: false,
+    });
   });
 });

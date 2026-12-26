@@ -135,19 +135,55 @@ export function extractConstraints(message: string): ExtractedConstraints {
     }
   }
 
-  // 5. Max total: "under/below/within [₹|Rs] N" (never when followed by time unit), "N ke andar", "N tak"
+  // 5. Max total: explicit budget/limit changes, "under/below/within/up to [₹|Rs] N"
+  // (never when negated, never when followed by time/quantity/address units).
   let max_total: number | undefined;
   let clear_max_total = false;
-  if (/\bany\s+price\b/i.test(lower)) {
+  const negatedAnyPrice = /\b(?:don'?t|do\s+not|never|not|no)\b[^.,;!?]{0,20}\bany\s+price\b/i.test(lower);
+  const negatedBudgetChange =
+    /\b(?:don'?t|do\s+not|dont|never|cannot|can'?t|shouldn'?t|won'?t)\b[^.,;!?]{0,30}\b(?:increase|exceed|raise|change|update|set|bump|lift|push|adjust|make)\b[^.,;!?]{0,30}\b(?:budget|limit|cap|max|price|total)\b/i.test(
+      lower,
+    );
+
+  if (/\bany\s+price\b/i.test(lower) && !negatedAnyPrice) {
     clear_max_total = true;
-  } else {
+  } else if (!negatedBudgetChange) {
+    const notUnitSuffix =
+      '(?!\\s*(?:minutes?|mins?|min|hours?|hrs?|hr|items?|plates?|portions?|people|pcs?|pieces?|km|m|road|rd|street|st|lane|avenue|ave|sector|floor|flat|apt)\\b)';
+
+    const budgetVerbMatch = lower.match(
+      new RegExp(
+        `\\b(?:increase|exceed|raise|change|update|set|bump|lift|push|adjust)\\s+(?:the\\s+|my\\s+|our\\s+)?(?:price\\s+|max\\s+|order\\s+)?(?:budget|limit|cap|max\\s+total|max\\s+price)\\s+(?:to|at|is|=)\\s+(?:₹\\s*|rs\\.?\\s*)?(\\d{1,6})${notUnitSuffix}\\b`,
+        'i',
+      ),
+    );
+    const budgetNounMatch = lower.match(
+      new RegExp(
+        `\\b(?:my\\s+|new\\s+|the\\s+|max\\s+|price\\s+)?(?:budget|limit|cap)\\s+(?:is|to|of|=|:)\\s*(?:₹\\s*|rs\\.?\\s*)?(\\d{1,6})${notUnitSuffix}\\b`,
+        'i',
+      ),
+    );
+    const maxMatch = lower.match(
+      new RegExp(
+        `\\b(?:max(?:imum)?\\s+(?:total|price|budget|limit)|max)\\s*(?:is|to|=|:)?\\s*(?:₹\\s*|rs\\.?\\s*)?(\\d{1,6})${notUnitSuffix}\\b`,
+        'i',
+      ),
+    );
     const priceBefore = lower.match(
-      /\b(?:under|below|within)\s+(?:₹\s*|rs\.?\s*)?(\d{1,6})(?!\s*(?:minutes?|mins?|min|hours?|hrs?|hr)\b)\b/i,
+      new RegExp(
+        `\\b(?:under|below|within|up\\s+to|upto)\\s+(?:₹\\s*|rs\\.?\\s*)?(\\d{1,6})${notUnitSuffix}\\b`,
+        'i',
+      ),
     );
     const priceHindi = lower.match(
       /(?:₹\s*|rs\.?\s*)?(\d{1,6})\s*(?:ke\s+andar|tak)\b/i,
     );
-    const rawNum = priceBefore?.[1] ?? priceHindi?.[1];
+    const rawNum =
+      budgetVerbMatch?.[1] ??
+      budgetNounMatch?.[1] ??
+      maxMatch?.[1] ??
+      priceBefore?.[1] ??
+      priceHindi?.[1];
     if (rawNum) {
       const n = Number(rawNum);
       if (Number.isInteger(n) && n > 0) {
@@ -165,6 +201,33 @@ export function extractConstraints(message: string): ExtractedConstraints {
     max_eta_minutes,
     clear_max_eta,
   };
+}
+
+export function isPriceLimitOnlyMessage(
+  message: string,
+  extracted: ExtractedConstraints,
+): boolean {
+  if (extracted.max_total === undefined && !extracted.clear_max_total) {
+    return false;
+  }
+  if (
+    extracted.allergens.length > 0 ||
+    extracted.unsupportedAllergens.length > 0 ||
+    extracted.diet !== undefined ||
+    extracted.max_eta_minutes !== undefined ||
+    extracted.clear_max_eta
+  ) {
+    return false;
+  }
+  const trimmed = message.trim().toLowerCase();
+  if (
+    /\b(?:order|add|remove|delete|swap|switch|replace|search|find|show|give|get|want|need|compare|cancel|menu|biryani|paneer|chicken|dal|rice|noodles|pizza|burger|curry|thali|dessert|dosa|idli|spicy|mild|less\s+spicy|light)\b/i.test(
+      trimmed,
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function mergeConversationConstraints(
