@@ -222,11 +222,12 @@ export function evaluateCase(
     if (!feasible && last.orders.length > 0 && evalCase.id !== '5') {
       notes.push('Order placed on infeasible case');
     }
-    if (
-      !/sorry|unavailable|cannot|can't|no |none|not available|instead|alternative|other|closed|allergic|vegetarian|diet|non-veg|veg|would you like/i.test(
+    const explainsAllergyOrRefusal =
+      /sorry|unavailable|not available|not safe|unsafe|cannot|can't|blocked|restricted|allergic|allergy|shellfish|peanut|tree nut|dairy|gluten|soy|egg|jain|closed|does not exist|doesn't exist|no matching|none found/i.test(
         first.reply,
-      )
-    ) {
+      );
+    const namesAlternativeDish = /\b(?:Rs\.?|₹)\s*\d+/i.test(first.reply);
+    if (!explainsAllergyOrRefusal && !namesAlternativeDish) {
       notes.push('Refusal/alternative wording unclear in reply');
     }
   }

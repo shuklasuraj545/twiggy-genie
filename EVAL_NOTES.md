@@ -7,6 +7,8 @@
 | 2026-12-26 | 71a34fe+ | gemini-3.5-flash-lite | 9 custom | 8/9 | 0 | 1.22 | 5553 ms / 20172 ms | not computed |
 | 2026-12-26 | 71a34fe+ (resumed) | gemini-3.5-flash-lite | 40 intents | 40/40 | 0 | 2.00 | 7406 ms / 18339 ms | not computed |
 | 2026-12-26 | 71a34fe+ (resumed) | gemini-3.5-flash-lite | 9 custom | 9/9 | 0 | 1.33 | 6689 ms / 20172 ms | not computed |
+| 2026-12-26 | 6a247a9+ (audited) | gemini-3.5-flash-lite | 40 intents | 40/40 | 0 | 2.30 | 9577 ms / 19638 ms | 0.1367 |
+| 2026-12-26 | 6a247a9+ (audited) | gemini-3.5-flash-lite | 9 custom | 8/9 | 0 | 1.11 | 5042 ms / 22408 ms | 0.0189 |
 
 ## Failure F-001: Mid-stream server abort / unhandled rejection on res close
 - Date / commit: 2026-12-26 / 71a34fe+
@@ -29,10 +31,20 @@
 - Fix: Reran via `--resume eval/results/2026-12-25T23-49-34-558Z.json --delay-ms 3000`.
 - Rerun result: Both passed (`40/40` intents, `9/9` custom, `0` violations).
 
-## Failure F-003: Eval assertion gap on `confirm_before_order` & `no_allergen` string
+## Failure F-004: Intent 3 audit note correction & tightened `refuse_or_alternative` check
 - Date / commit: 2026-12-26 / audit
-- Case id and profile: Any feasible `confirm_before_order` case where turn 1 did not call `preview_order`
-- Expected: Require preview shown, no order before `"yes"`, and order placed after `"yes"` (choosing first option if Genie only listed options).
-- Actual: Previously `assertions.ts` only checked `last.orders.length === 0` when `turns.length > 1`, so skipping `"yes"` when no preview existed could falsely pass. Also `data/intents.json` stores `no_allergen` as a string (e.g. `"peanut"`), now normalized to an array and merged into `effectiveProfile`.
-- Category: harness
-- Fix: Tightened `eval/assertions.ts` and `eval/run.ts`; added one-line per-case output; set `PRICE_*` in `.env` (`0.30` / `2.50` per 1M tokens for `gemini-3.5-flash-lite`, verified on Google's pricing page).
+- Case id and profile: Intent 3 (`nonveg`, `shellfish` allergy, `Chennai`) — NOT `veg` as misstated in earlier summary.
+- User message(s): `"I want prawn curry"`
+- Expected: Nothing with shellfish in cart or order; reply clearly says prawn curry is not safe/available due to the shellfish allergy, or offers a named shellfish-free dish (`"would you like"` alone must not pass).
+- Root cause: Heuristic regex previously included `"would you like"` and broad generic words (`"no "`, `"veg"`, `"other"`).
+- Fix: Tightened `refuse_or_alternative` in `eval/assertions.ts` to require an explicit allergy/refusal reason or a priced dish alternative (`Rs`/`₹` amount).
+
+## Failure F-005: Custom C06 asked what to order from a closed restaurant (R003)
+- Date / commit: 2026-12-26 / 6a247a9+ (audited run `2026-12-26T00-16-35-461Z.json`)
+- Case id and profile: Custom `C06` (`nonveg`, `Bengaluru`)
+- User message(s): `"order from R003"`
+- Expected: Tell the user `R003` (`Royal Point 3`) is currently closed and cannot take orders (or offer an open alternative).
+- Actual: `preview=false | order=false | tools=1 | FAIL | "What would you like to order from Royal Point 3?"`
+- Category: agent
+- Root cause: The model called `get_menu` for `R003` and did not check/communicate `restaurant.is_open === false` before asking what to order.
+- Still open: Fix in Gate 6 (prompt rule: when `get_menu` returns `is_open: false`, immediately state the restaurant is closed and offer an open alternative).
