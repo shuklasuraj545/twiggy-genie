@@ -128,7 +128,10 @@ export function Chat({
   }, []);
 
   const { cart, loading: cartLoading, error: cartError, refresh, setQuantity } = useCart(true);
-  const { orders, statusMessages, streamError } = useOrderStream(true, handleOrderPlaced);
+  const { orders, statusMessages, streamError, refreshOrders } = useOrderStream(
+    true,
+    handleOrderPlaced,
+  );
   const [historyLoading, setHistoryLoading] = useState(Boolean(convIdRef.current));
 
   const syncPendingConfirmation = useCallback(async (cid?: string): Promise<PendingConfirmationInfo | null> => {
@@ -201,6 +204,7 @@ export function Chat({
     onFinish: ({ message }) => {
       actionInFlightRef.current = false;
       void refresh();
+      void refreshOrders();
       void syncPendingConfirmation().then((latestPending) => {
         if (!lastInputWasVoiceRef.current) return;
         const replyText = message.parts

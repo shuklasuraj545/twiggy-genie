@@ -160,6 +160,11 @@ export interface Order {
   history: Array<{ status: string; at: string }>;
 }
 
+export async function fetchOrders(): Promise<Order[]> {
+  const data = await requestJson<{ orders: Order[] }>('/api/orders');
+  return data.orders;
+}
+
 export async function cancelOrderApi(orderId: string): Promise<Order> {
   const data = await requestJson<{ order: Order }>(`/api/orders/${orderId}/cancel`, {
     method: 'POST',
