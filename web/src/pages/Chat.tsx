@@ -17,6 +17,7 @@ import { ToolTrace } from '../components/ToolTrace';
 import { useCart } from '../hooks/useCart';
 import { useOrderStream } from '../hooks/useOrderStream';
 import { useSpeech } from '../hooks/useSpeech';
+import { buildChatTimeline, type TimelineChatInput } from '../timeline';
 import { classifySpokenReplyDuringPreview, cleanTextForSpeech } from '../voice';
 
 function extractTextFromSavedParts(parts: unknown): string {
@@ -277,17 +278,7 @@ export function Chat({
 
   const timeline = useMemo(() => {
     const now = Date.now();
-    const items: Array<
-      | { kind: 'chat'; key: string; ts: number; msg: UIMessage }
-      | {
-          kind: 'status';
-          key: string;
-          ts: number;
-          restaurant_name: string;
-          status: string;
-          at: string;
-        }
-    > = [];
+    const chatItems: TimelineChatInput<UIMessage>[] = [];
 
     for (let i = 0; i < messages.length; i++) {
       const msg = messages[i]!;
@@ -296,7 +287,11 @@ export function Chat({
         ts = now + i;
         messageTimesRef.current.set(msg.id, ts);
       }
-      items.push({ kind: 'chat', key: `msg:${msg.id}`, ts, msg });
+      const text = msg.parts
+        .filter(isTextUIPart)
+        .map((p) => p.text)
+        .join('');
+      chatItems.push({ id: msg.id, role: msg.role, text, ts, msg });
     }
 
     const visibleOrderIds = new Set(
@@ -305,20 +300,11 @@ export function Chat({
         .map((o) => o.order_id),
     );
 
-    for (const sm of statusMessages) {
-      if (!visibleOrderIds.has(sm.order_id)) continue;
-      items.push({
-        kind: 'status',
-        key: `status:${sm.key}`,
-        ts: new Date(sm.at).getTime(),
-        restaurant_name: sm.restaurant_name,
-        status: sm.status,
-        at: sm.at,
-      });
-    }
-
-    items.sort((a, b) => a.ts - b.ts);
-    return items;
+    return buildChatTimeline({
+      chatItems,
+      statusMessages,
+      visibleOrderIds,
+    });
   }, [messages, orders, statusMessages, chatStartedAt]);
 
   function handleNewChat() {
