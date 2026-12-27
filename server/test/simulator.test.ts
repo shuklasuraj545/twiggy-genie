@@ -157,4 +157,54 @@ describe('order simulator and cancellation', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('catches transient DB errors without unhandled rejections, logs without secrets, retries, and stops cleanly when pool closes', async () => {
+    const logs: string[] = [];
+    let calls = 0;
+
+    const fakeDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({
+              limit: async () => {
+                calls += 1;
+                if (calls === 1) {
+                  throw Object.assign(
+                    new Error('read ECONNRESET postgres://user:secret@host/db'),
+                    { code: 'ECONNRESET' },
+                  );
+                }
+                if (calls === 2) {
+                  throw new Error('Cannot use a pool after calling end on the pool');
+                }
+                return [];
+              },
+            }),
+          }),
+        }),
+      }),
+    };
+
+    const sim = new OrderSimulator(fakeDb as never, {
+      retryDelayMs: 25,
+      onLog: (msg) => logs.push(msg),
+    });
+
+    await expect(sim.reschedule()).resolves.toBeUndefined();
+    expect(calls).toBe(1);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain('ECONNRESET');
+    expect(logs[0]).not.toContain('postgres://');
+    expect(logs[0]).not.toContain('secret');
+
+    // Wait for retry; second call hits "pool closed" and stops cleanly.
+    await new Promise((r) => setTimeout(r, 80));
+    expect(calls).toBe(2);
+    expect(logs).toHaveLength(1);
+
+    // Subsequent reschedule() after pool close is a no-op.
+    await sim.reschedule();
+    expect(calls).toBe(2);
+  });
 });

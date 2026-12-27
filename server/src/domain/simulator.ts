@@ -1,8 +1,11 @@
 import { asc, eq, isNotNull, lte, sql } from 'drizzle-orm';
+import pino from 'pino';
 import { config } from '../config.js';
 import type { Database } from '../db/client.js';
 import { orderEvents, orders, restaurants } from '../db/schema.js';
 import { emitOrderUpdate } from './events.js';
+
+const logger = pino({ name: 'simulator' });
 
 const NEXT_STATUS: Record<string, string | null> = {
   PLACED: 'ACCEPTED',
@@ -13,18 +16,46 @@ const NEXT_STATUS: Record<string, string | null> = {
   CANCELLED: null,
 };
 
+function isPoolClosedError(err: unknown): boolean {
+  const inspect = (v: unknown, depth = 0): string => {
+    if (!v || depth > 2) return '';
+    if (typeof v === 'string') return v;
+    if (typeof v !== 'object') return '';
+    const o = v as { message?: unknown; cause?: unknown };
+    return [typeof o.message === 'string' ? o.message : '', inspect(o.cause, depth + 1)].join(' ');
+  };
+  return /cannot use a pool after calling end|pool is ending/i.test(inspect(err));
+}
+
+function extractSafeErrorCode(err: unknown): string {
+  if (!err || typeof err !== 'object') return 'UNKNOWN';
+  const o = err as { code?: unknown; cause?: { code?: unknown } };
+  if (typeof o.code === 'string' && o.code) return o.code;
+  if (typeof o.cause?.code === 'string' && o.cause.code) return o.cause.code;
+  return 'UNKNOWN';
+}
+
 export class OrderSimulator {
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
   private readonly stepSeconds: number;
+  private readonly retryDelayMs: number;
   private readonly nowFn: () => Date;
+  private readonly onLog: (msg: string) => void;
 
   constructor(
     private readonly db: Database,
-    options?: { stepSeconds?: number; nowFn?: () => Date },
+    options?: {
+      stepSeconds?: number;
+      retryDelayMs?: number;
+      nowFn?: () => Date;
+      onLog?: (msg: string) => void;
+    },
   ) {
     this.stepSeconds = options?.stepSeconds ?? config.SIM_STEP_SECONDS;
+    this.retryDelayMs = options?.retryDelayMs ?? 5000;
     this.nowFn = options?.nowFn ?? (() => new Date());
+    this.onLog = options?.onLog ?? ((msg) => logger.warn(msg));
   }
 
   async start(): Promise<void> {
@@ -40,6 +71,28 @@ export class OrderSimulator {
     }
   }
 
+  private scheduleRetry(): void {
+    if (this.stopped) return;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.timer = setTimeout(() => {
+      void this.reschedule();
+    }, this.retryDelayMs);
+    this.timer.unref?.();
+  }
+
+  private handleError(phase: 'tick' | 'reschedule', err: unknown): void {
+    if (this.stopped || isPoolClosedError(err)) {
+      this.stop();
+      return;
+    }
+    const code = extractSafeErrorCode(err);
+    this.onLog(`Order simulator ${phase} error (${code}); retrying in ${this.retryDelayMs}ms.`);
+    this.scheduleRetry();
+  }
+
   async reschedule(): Promise<void> {
     if (this.stopped) return;
     if (this.timer) {
@@ -47,12 +100,18 @@ export class OrderSimulator {
       this.timer = null;
     }
 
-    const [earliest] = await this.db
-      .select({ nextTransitionAt: orders.nextTransitionAt })
-      .from(orders)
-      .where(isNotNull(orders.nextTransitionAt))
-      .orderBy(asc(orders.nextTransitionAt))
-      .limit(1);
+    let earliest: { nextTransitionAt: Date | null } | undefined;
+    try {
+      [earliest] = await this.db
+        .select({ nextTransitionAt: orders.nextTransitionAt })
+        .from(orders)
+        .where(isNotNull(orders.nextTransitionAt))
+        .orderBy(asc(orders.nextTransitionAt))
+        .limit(1);
+    } catch (err) {
+      this.handleError('reschedule', err);
+      return;
+    }
 
     if (!earliest?.nextTransitionAt || this.stopped) {
       return;
@@ -60,9 +119,22 @@ export class OrderSimulator {
 
     const delayMs = Math.max(0, earliest.nextTransitionAt.getTime() - this.nowFn().getTime());
     this.timer = setTimeout(() => {
-      void this.tick().then(() => this.reschedule());
+      void this.runTickAndReschedule();
     }, delayMs);
     this.timer.unref?.();
+  }
+
+  private async runTickAndReschedule(): Promise<void> {
+    if (this.stopped) return;
+    try {
+      await this.tick();
+    } catch (err) {
+      this.handleError('tick', err);
+      return;
+    }
+    if (!this.stopped) {
+      await this.reschedule();
+    }
   }
 
   async tick(now: Date = this.nowFn()): Promise<number> {
