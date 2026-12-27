@@ -74,7 +74,9 @@ export function cleanTextForSpeech(
   // Make prices, ETA, and units natural to hear.
   cleaned = cleaned.replace(/(?:₹\s*|Rs\.?\s*)(\d[\d,]*)/gi, '$1 rupees');
   cleaned = cleaned.replace(/₹/g, 'rupees ');
+  cleaned = cleaned.replace(/\bdelivery\s+ETA\b/gi, 'delivery time');
   cleaned = cleaned.replace(/\bETA\b/gi, 'delivery time');
+  cleaned = cleaned.replace(/\b(?:delivery\s+)+delivery\s+time\b/gi, 'delivery time');
   cleaned = cleaned.replace(/\bmins?\.?\b/gi, 'minutes');
 
   // Remove markdown/formatting symbols and bullet markers.

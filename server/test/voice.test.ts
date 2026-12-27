@@ -88,9 +88,12 @@ describe('hands-free voice confirmation and speech formatting', () => {
     expect(spokenOrder).toContain('409 rupees');
     expect(spokenOrder).toContain('delivery time: 56 minutes');
 
-    const withAbbreviationsAndEmoji = 'Total: Rs 272. ETA: 31 mins! 🎉🔥';
+    const withAbbreviationsAndEmoji = 'Total: Rs 272. Delivery ETA: 31 mins! 🎉🔥';
     const spokenAbbr = cleanTextForSpeech(withAbbreviationsAndEmoji);
     expect(spokenAbbr).toBe('Total: 272 rupees. delivery time: 31 minutes!');
+    expect(spokenAbbr.toLowerCase()).not.toContain('delivery delivery');
+    expect(cleanTextForSpeech('delivery ETA is 25 mins')).toBe('delivery time is 25 minutes');
+    expect(cleanTextForSpeech('ETA: 20 mins')).toBe('delivery time: 20 minutes');
     expect(splitTextForSpeech(spokenAbbr)).toEqual([
       'Total: 272 rupees.',
       'delivery time: 31 minutes!',
