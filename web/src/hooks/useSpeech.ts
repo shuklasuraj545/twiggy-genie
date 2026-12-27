@@ -5,6 +5,8 @@ import {
   VOICE_SILENCE_STOP_MS,
   computeVoiceBandLevel,
   createAdaptiveSilenceState,
+  selectPreferredVoice,
+  splitTextForSpeech,
   stepAdaptiveSilence,
   type AdaptiveSilenceState,
 } from '../voice';
@@ -59,11 +61,31 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
   const abortUploadRef = useRef(false);
   const speakingRef = useRef(false);
   const mutedRef = useRef(false);
+  const speechQueueTimerRef = useRef<number | null>(null);
+  const speechGenerationRef = useRef(0);
+  const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const onFinalRef = useRef(onFinalTranscript);
   const langRef = useRef<SpeechLang>(lang);
   onFinalRef.current = onFinalTranscript;
   mutedRef.current = muted;
   langRef.current = lang;
+
+  // Load and track browser voices (some browsers populate them asynchronously).
+  useEffect(() => {
+    if (!speechOutputSupported) return;
+    const loadVoices = () => {
+      try {
+        voicesRef.current = window.speechSynthesis.getVoices();
+      } catch {
+        // ignore
+      }
+    };
+    loadVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', loadVoices);
+    };
+  }, [speechOutputSupported]);
 
   const cleanupMedia = useCallback(() => {
     if (monitorTimerRef.current !== null) {
@@ -87,6 +109,11 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
   }, []);
 
   const stopSpeaking = useCallback(() => {
+    speechGenerationRef.current += 1;
+    if (speechQueueTimerRef.current !== null) {
+      window.clearTimeout(speechQueueTimerRef.current);
+      speechQueueTimerRef.current = null;
+    }
     if (!speechOutputSupported) return;
     try {
       window.speechSynthesis.cancel();
@@ -128,35 +155,83 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
   }, [cleanupMedia]);
 
   const speak = useCallback(
-    (text: string) => {
+    (text: string, preferredLang?: SpeechLang) => {
       if (!speechOutputSupported || mutedRef.current || !text.trim()) return;
       // Never listen while the app is speaking.
       stopListening();
-      try {
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = langRef.current;
-        utterance.onstart = () => {
+      stopSpeaking();
+
+      const sentences = splitTextForSpeech(text);
+      if (sentences.length === 0) return;
+
+      const targetLang = preferredLang ?? langRef.current;
+      const gen = speechGenerationRef.current;
+      const playAt = (index: number) => {
+        if (gen !== speechGenerationRef.current || mutedRef.current) {
+          speakingRef.current = false;
+          setSpeaking(false);
+          return;
+        }
+        const sentence = sentences[index];
+        if (!sentence) {
+          speakingRef.current = false;
+          setSpeaking(false);
+          return;
+        }
+
+        const currentVoices =
+          voicesRef.current.length > 0
+            ? voicesRef.current
+            : window.speechSynthesis.getVoices();
+        voicesRef.current = currentVoices;
+        const preferred = selectPreferredVoice(currentVoices, targetLang);
+
+        try {
+          const utterance = new SpeechSynthesisUtterance(sentence);
+          utterance.lang = preferred?.lang ?? targetLang;
+          if (preferred) {
+            utterance.voice = preferred;
+          }
+          utterance.rate = 0.9;
+          utterance.pitch = 1.0;
+
+          utterance.onstart = () => {
+            if (gen === speechGenerationRef.current) {
+              speakingRef.current = true;
+              setSpeaking(true);
+            }
+          };
+          utterance.onend = () => {
+            if (gen !== speechGenerationRef.current) return;
+            if (index + 1 < sentences.length) {
+              speechQueueTimerRef.current = window.setTimeout(() => {
+                speechQueueTimerRef.current = null;
+                playAt(index + 1);
+              }, 160);
+            } else {
+              speakingRef.current = false;
+              setSpeaking(false);
+            }
+          };
+          utterance.onerror = () => {
+            if (gen === speechGenerationRef.current) {
+              speakingRef.current = false;
+              setSpeaking(false);
+            }
+          };
+
           speakingRef.current = true;
           setSpeaking(true);
-        };
-        utterance.onend = () => {
+          window.speechSynthesis.speak(utterance);
+        } catch {
           speakingRef.current = false;
           setSpeaking(false);
-        };
-        utterance.onerror = () => {
-          speakingRef.current = false;
-          setSpeaking(false);
-        };
-        speakingRef.current = true;
-        setSpeaking(true);
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        speakingRef.current = false;
-        setSpeaking(false);
-      }
+        }
+      };
+
+      playAt(0);
     },
-    [speechOutputSupported, stopListening],
+    [speechOutputSupported, stopListening, stopSpeaking],
   );
 
   const startListening = useCallback(async () => {

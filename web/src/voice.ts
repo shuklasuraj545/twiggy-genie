@@ -68,8 +68,14 @@ export function cleanTextForSpeech(
     '',
   );
 
-  // Replace currency symbol with speakable text.
-  cleaned = cleaned.replace(/₹\s*/g, 'Rs ');
+  // Remove emojis and variation selectors.
+  cleaned = cleaned.replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '');
+
+  // Make prices, ETA, and units natural to hear.
+  cleaned = cleaned.replace(/(?:₹\s*|Rs\.?\s*)(\d[\d,]*)/gi, '$1 rupees');
+  cleaned = cleaned.replace(/₹/g, 'rupees ');
+  cleaned = cleaned.replace(/\bETA\b/gi, 'delivery time');
+  cleaned = cleaned.replace(/\bmins?\.?\b/gi, 'minutes');
 
   // Remove markdown/formatting symbols and bullet markers.
   cleaned = cleaned.replace(/\*\*|__|`/g, '');
@@ -105,6 +111,69 @@ export function cleanTextForSpeech(
   }
 
   return cleaned;
+}
+
+export interface MinimalSpeechVoice {
+  name: string;
+  lang: string;
+  default?: boolean;
+  localService?: boolean;
+}
+
+function voiceQualityScore(v: MinimalSpeechVoice): number {
+  const name = v.name.toLowerCase();
+  let score = 0;
+  if (/natural|neural|online/i.test(name)) score += 4;
+  if (/google|microsoft/i.test(name)) score += 2;
+  if (/neerja|prabhat|heera|ravi|lekha|swara|madhur/i.test(name)) score += 2;
+  if (v.default) score += 1;
+  return score;
+}
+
+export function selectPreferredVoice<T extends MinimalSpeechVoice>(
+  voices: readonly T[],
+  lang: 'en-IN' | 'hi-IN',
+): T | null {
+  if (voices.length === 0) return null;
+
+  const pickBest = (candidates: readonly T[]): T | null => {
+    if (candidates.length === 0) return null;
+    return [...candidates].sort((a, b) => voiceQualityScore(b) - voiceQualityScore(a))[0] ?? null;
+  };
+
+  const lower = (s: string) => s.toLowerCase().replace('_', '-');
+  const enIn = voices.filter((v) => lower(v.lang).startsWith('en-in'));
+  const otherEn = voices.filter(
+    (v) => lower(v.lang).startsWith('en') && !lower(v.lang).startsWith('en-in'),
+  );
+  const hiIn = voices.filter((v) => lower(v.lang).startsWith('hi-in'));
+  const otherHi = voices.filter(
+    (v) => lower(v.lang).startsWith('hi') && !lower(v.lang).startsWith('hi-in'),
+  );
+
+  if (lang === 'hi-IN') {
+    return pickBest(hiIn) ?? pickBest(otherHi) ?? pickBest(enIn) ?? pickBest(otherEn);
+  }
+  return pickBest(enIn) ?? pickBest(otherEn);
+}
+
+export function detectReplySpeechLang(text: string): 'en-IN' | 'hi-IN' {
+  if (/[\u0900-\u097F]/.test(text)) return 'hi-IN';
+  if (
+    /\b(?:ke|liye|kya|hai|hain|nahi|kar|karo|mujhe|aap|aapko|wala|wali|chahiye|pasand|badiya|kuch|khana|batao|dikhao|haan|theek|abhi|ye|yeh|chahenge|karein)\b/i.test(
+      text,
+    )
+  ) {
+    return 'hi-IN';
+  }
+  return 'en-IN';
+}
+
+export function splitTextForSpeech(text: string): string[] {
+  return text
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 export interface SpeechResultPiece {

@@ -12,6 +12,8 @@ import {
   getFullSessionTranscript,
   getSpeechThreshold,
   normalizeVoiceTranscript,
+  selectPreferredVoice,
+  splitTextForSpeech,
   stepAdaptiveSilence,
   updateSpeechSessionFromResults,
 } from '../../web/src/voice.js';
@@ -83,7 +85,26 @@ describe('hands-free voice confirmation and speech formatting', () => {
     expect(spokenOrder).not.toContain('Order ID');
     expect(spokenOrder).not.toContain('**');
     expect(spokenOrder).not.toContain('₹');
-    expect(spokenOrder).toContain('Rs 409');
+    expect(spokenOrder).toContain('409 rupees');
+    expect(spokenOrder).toContain('delivery time: 56 minutes');
+
+    const withAbbreviationsAndEmoji = 'Total: Rs 272. ETA: 31 mins! 🎉🔥';
+    const spokenAbbr = cleanTextForSpeech(withAbbreviationsAndEmoji);
+    expect(spokenAbbr).toBe('Total: 272 rupees. delivery time: 31 minutes!');
+    expect(splitTextForSpeech(spokenAbbr)).toEqual([
+      'Total: 272 rupees.',
+      'delivery time: 31 minutes!',
+    ]);
+
+    // Voice selection prefers natural en-IN (or hi-IN for Hindi/Hinglish), then other English
+    const voices = [
+      { name: 'English US Default', lang: 'en-US', default: true },
+      { name: 'Microsoft Neerja Online (Natural) - English (India)', lang: 'en-IN' },
+      { name: 'Google हिन्दी', lang: 'hi-IN' },
+    ];
+    expect(selectPreferredVoice(voices, 'en-IN')?.name).toContain('Neerja');
+    expect(selectPreferredVoice(voices, 'hi-IN')?.lang).toBe('hi-IN');
+    expect(selectPreferredVoice([voices[0]!], 'en-IN')?.lang).toBe('en-US');
 
     const previewReply =
       'Here is your preview:\n- **Items:** Chole Bhature x1 (Rs 184)\n- **Total:** Rs 184\n\nPlease reply **"yes"** to place the order.';

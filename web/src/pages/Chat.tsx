@@ -18,7 +18,11 @@ import { useCart } from '../hooks/useCart';
 import { useOrderStream } from '../hooks/useOrderStream';
 import { useSpeech } from '../hooks/useSpeech';
 import { buildChatTimeline, type TimelineChatInput } from '../timeline';
-import { classifySpokenReplyDuringPreview, cleanTextForSpeech } from '../voice';
+import {
+  classifySpokenReplyDuringPreview,
+  cleanTextForSpeech,
+  detectReplySpeechLang,
+} from '../voice';
 
 function extractTextFromSavedParts(parts: unknown): string {
   if (!parts || typeof parts !== 'object') return '';
@@ -233,6 +237,7 @@ export function Chat({
             isHighValue,
             stepNumber,
           }),
+          detectReplySpeechLang(replyText),
         );
       });
     },
