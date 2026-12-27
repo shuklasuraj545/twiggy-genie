@@ -729,7 +729,7 @@ export function Chat({
                     voiceNotice ??
                     (speech.transcribing
                       ? 'Transcribing…'
-                      : `Listening… (${speech.recordingSeconds}s / 30s) — click "Stop & send" or pause 3s`)}
+                      : `Listening… (${speech.recordingSeconds}s / 30s) — click "Stop & send" or pause 2s`)}
                 </span>
                 {(speech.micError || voiceNotice) && (
                   <button

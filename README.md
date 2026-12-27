@@ -131,7 +131,7 @@ All tools are served over `/mcp` using MCP SDK v2. User ID, channel, and deliver
 ## Voice
 
 The web chat supports hands-free voice (`en-IN` and `hi-IN`):
-- Tap **Mic** to record with `MediaRecorder` (up to 30 seconds). Recording stops automatically after 3 seconds of silence, or when you tap **Stop & send**.
+- Tap **Mic** to record with `MediaRecorder` (up to 30 seconds). Recording stops automatically after 2 seconds of silence, or when you tap **Stop & send**.
 - **Privacy note:** Recorded audio is sent to **Google Gemini** (`gemini-3.5-flash-lite`) via `POST /api/voice/transcribe` for transcription and is **not stored** on the server. Silent audio is skipped without calling Gemini.
 - When an order preview is waiting, **only the exact spoken phrase `"confirm order"`** confirms it (twice, as two separate turns, for orders above Rs 2,000). A spoken `"yes"` or similar casual approval is **never** sent—even if the page has not synced a preview yet. Spoken `"cancel"` cancels the preview. Typed `"yes"` continues to work as before.
 - If you spoke your message, Genie reads the reply aloud via `SpeechSynthesis` while still showing the text—order IDs and formatting symbols are skipped, and pending previews prompt you to say `"confirm order"`.

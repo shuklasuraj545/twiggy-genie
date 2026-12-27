@@ -1,12 +1,16 @@
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  VOICE_SILENCE_STOP_MS,
   classifySpokenReplyDuringPreview,
   cleanTextForSpeech,
   commitSpeechSegment,
+  createAdaptiveSilenceState,
   createSpeechSessionState,
   getFullSessionTranscript,
+  getSpeechThreshold,
   normalizeVoiceTranscript,
+  stepAdaptiveSilence,
   updateSpeechSessionFromResults,
 } from '../../web/src/voice.js';
 import { buildTranscriptionPrompt, type TranscribeAudioInput } from '../src/agent/transcribe.js';
@@ -119,6 +123,40 @@ describe('hands-free voice confirmation and speech formatting', () => {
   it('transcription prompt never suggests "confirm order"', () => {
     expect(buildTranscriptionPrompt('en-IN').toLowerCase()).not.toContain('confirm order');
     expect(buildTranscriptionPrompt('hi-IN').toLowerCase()).not.toContain('confirm order');
+  });
+
+  it('auto-stops after 2s of silence with fan noise calibration and never stops before speech', () => {
+    expect(VOICE_SILENCE_STOP_MS).toBe(2000);
+
+    const fanNoise = 0.04;
+    let state = createAdaptiveSilenceState(0);
+
+    // Calibrate noise floor over the first 400ms with continuous fan noise
+    for (let t = 100; t <= 400; t += 100) {
+      const out = stepAdaptiveSilence(state, fanNoise, t);
+      state = out.next;
+      expect(out.shouldStop).toBe(false);
+    }
+    expect(state.calibrated).toBe(true);
+    expect(getSpeechThreshold(state.noiseFloor)).toBeGreaterThan(fanNoise);
+
+    // Even after 10 seconds of fan noise with NO speech, it must NOT stop
+    const stillNoSpeech = stepAdaptiveSilence(state, fanNoise, 10_400);
+    expect(stillNoSpeech.shouldStop).toBe(false);
+    expect(stillNoSpeech.next.hadSpeech).toBe(false);
+
+    // User speaks clearly above the fan noise threshold
+    const speaking = stepAdaptiveSilence(stillNoSpeech.next, 0.15, 11_000);
+    expect(speaking.shouldStop).toBe(false);
+    expect(speaking.next.hadSpeech).toBe(true);
+
+    // 1.5s of fan-level sound is NOT enough to stop yet
+    const shortPause = stepAdaptiveSilence(speaking.next, fanNoise, 12_500);
+    expect(shortPause.shouldStop).toBe(false);
+
+    // 2.0s of fan-level sound triggers auto-stop
+    const silenceDone = stepAdaptiveSilence(shortPause.next, fanNoise, 13_000);
+    expect(silenceDone.shouldStop).toBe(true);
   });
 });
 

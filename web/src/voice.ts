@@ -165,3 +165,84 @@ export function getFullSessionTranscript(state: SpeechSessionState): string {
     state.segmentInterim,
   ]);
 }
+
+export const VOICE_SILENCE_STOP_MS = 2000;
+export const NOISE_CALIBRATION_MS = 400;
+export const MIN_SPEECH_RMS = 0.025;
+export const NOISE_MARGIN_RMS = 0.02;
+export const NOISE_MULTIPLIER = 2.2;
+
+export interface AdaptiveSilenceState {
+  startedAtMs: number;
+  noiseSamples: number[];
+  noiseFloor: number;
+  calibrated: boolean;
+  hadSpeech: boolean;
+  lastSpeechAtMs: number;
+}
+
+export function createAdaptiveSilenceState(startedAtMs: number): AdaptiveSilenceState {
+  return {
+    startedAtMs,
+    noiseSamples: [],
+    noiseFloor: 0,
+    calibrated: false,
+    hadSpeech: false,
+    lastSpeechAtMs: startedAtMs,
+  };
+}
+
+export function getSpeechThreshold(noiseFloor: number): number {
+  return Math.max(
+    MIN_SPEECH_RMS,
+    noiseFloor * NOISE_MULTIPLIER,
+    noiseFloor + NOISE_MARGIN_RMS,
+  );
+}
+
+export function stepAdaptiveSilence(
+  state: AdaptiveSilenceState,
+  rms: number,
+  nowMs: number,
+  silenceStopMs: number = VOICE_SILENCE_STOP_MS,
+): { next: AdaptiveSilenceState; shouldStop: boolean; threshold: number } {
+  if (!state.calibrated) {
+    const noiseSamples = [...state.noiseSamples, Math.max(0, rms)];
+    const elapsed = nowMs - state.startedAtMs;
+    const noiseFloor =
+      noiseSamples.reduce((sum, s) => sum + s, 0) / Math.max(1, noiseSamples.length);
+    const calibrated = elapsed >= NOISE_CALIBRATION_MS;
+    const threshold = getSpeechThreshold(noiseFloor);
+    return {
+      next: {
+        ...state,
+        noiseSamples,
+        noiseFloor,
+        calibrated,
+      },
+      shouldStop: false,
+      threshold,
+    };
+  }
+
+  const threshold = getSpeechThreshold(state.noiseFloor);
+  if (rms > threshold) {
+    return {
+      next: {
+        ...state,
+        hadSpeech: true,
+        lastSpeechAtMs: nowMs,
+      },
+      shouldStop: false,
+      threshold,
+    };
+  }
+
+  // Never auto-stop before the user has started speaking.
+  const shouldStop = state.hadSpeech && nowMs - state.lastSpeechAtMs >= silenceStopMs;
+  return {
+    next: state,
+    shouldStop,
+    threshold,
+  };
+}

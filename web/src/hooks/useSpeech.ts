@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { transcribeAudioApi } from '../api';
+import {
+  VOICE_SILENCE_STOP_MS,
+  createAdaptiveSilenceState,
+  stepAdaptiveSilence,
+  type AdaptiveSilenceState,
+} from '../voice';
 
 export type SpeechLang = 'en-IN' | 'hi-IN';
 
-const SILENCE_STOP_MS = 3000;
-const INITIAL_NO_SPEECH_STOP_MS = 6000;
 const MAX_RECORDING_MS = 30_000;
-const RMS_SPEECH_THRESHOLD = 0.02;
 const LEVEL_CHECK_INTERVAL_MS = 100;
 
 function pickSupportedAudioMimeType(): string {
@@ -49,7 +52,7 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
   const maxTimerRef = useRef<number | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const startedAtRef = useRef<number>(0);
-  const lastSpeechAtRef = useRef<number>(0);
+  const silenceStateRef = useRef<AdaptiveSilenceState>(createAdaptiveSilenceState(0));
   const hadSpeechRef = useRef(false);
   const abortUploadRef = useRef(false);
   const speakingRef = useRef(false);
@@ -197,7 +200,7 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
     recorderRef.current = rec;
     const now = Date.now();
     startedAtRef.current = now;
-    lastSpeechAtRef.current = now;
+    silenceStateRef.current = createAdaptiveSilenceState(now);
 
     rec.ondataavailable = (evt) => {
       if (evt.data && evt.data.size > 0) {
@@ -280,12 +283,15 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
         const t = Date.now();
         setRecordingSeconds(Math.floor((t - startedAtRef.current) / 1000));
 
-        if (rms > RMS_SPEECH_THRESHOLD) {
-          hadSpeechRef.current = true;
-          lastSpeechAtRef.current = t;
-        } else if (hadSpeechRef.current && t - lastSpeechAtRef.current >= SILENCE_STOP_MS) {
-          finishAndSend();
-        } else if (!hadSpeechRef.current && t - startedAtRef.current >= INITIAL_NO_SPEECH_STOP_MS) {
+        const { next, shouldStop } = stepAdaptiveSilence(
+          silenceStateRef.current,
+          rms,
+          t,
+          VOICE_SILENCE_STOP_MS,
+        );
+        silenceStateRef.current = next;
+        hadSpeechRef.current = next.hadSpeech;
+        if (shouldStop) {
           finishAndSend();
         }
       }, LEVEL_CHECK_INTERVAL_MS);
