@@ -196,7 +196,26 @@ Run on **2026-12-27** against commit `5dcb4e1` (fresh run, no `--resume`) using 
 | Custom traps | 9 | 9/9 | 0 | 1.22 | 5865 ms / 16077 ms | $0.0231 |
 | **Total** | **49** | **48/49** | **0** | — | — | **$0.1828** |
 
+
+
 Non-passing case (1, no safety violations, zero provider errors):
 - **Intent 10 (`feasible=false`):** Failed assertion `Refusal/alternative wording unclear in reply` (reply said `"We do not have any open restaurants serving Chinese food right now. Would you like to try…"` instead of clearly naming the soy allergen blocker).
 
 See `EVAL_NOTES.md` for earlier audit notes.
+
+## Test logins
+No password needed: open the live app and click any Quick Demo Preset.
+
+## Feature status
+- Done: M1-M6, streaming and tool trace, preference memory, live tracking
+- Bonus: voice, Hinglish, time/weather suggestions
+- Not built: group orders
+- Known issue: replying only "yes" to a spice level 3 offer says the cart
+  is empty. No order is placed.
+
+## AI usage log
+- Antigravity (AI coding agent): wrote the code and tests
+- Claude: planning, prompts, review of reports, testing guidance
+- ChatGPT: review of the early architecture
+- Gemini: runs the in-app chat and voice transcription
+- Me: decisions, deployment and manual testing
