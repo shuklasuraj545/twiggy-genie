@@ -9,7 +9,7 @@ import {
   type Tool,
   type UIMessageStreamWriter,
 } from 'ai';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import type { Response } from 'express';
 import { createApiToken, revokeToken } from '../auth/tokens.js';
 import { config } from '../config.js';
@@ -28,7 +28,13 @@ import {
   mergeConversationConstraints,
 } from './constraints.js';
 import { getGoogleModel, getOpenRouterFallbackModel, shouldUseSmartModel } from './models.js';
-import { buildSystemPrompt, getCityWeatherSummary, getIstMealTime, getPastOrdersHint } from './prompt.js';
+import {
+  buildSystemPrompt,
+  detectMessageLanguage,
+  getCityWeatherSummary,
+  getIstMealTime,
+  getPastOrdersHint,
+} from './prompt.js';
 
 type StoredMessageRow = typeof messages.$inferSelect;
 
@@ -126,6 +132,31 @@ export function formatToolErrorMessage(rawText: string | undefined, fallback: st
   }
 
   return trimmed;
+}
+
+export function isTextOrderOfferMessage(text: string): boolean {
+  return /\b(?:order\s+karna\s+chahenge|order\s+karein|would\s+you\s+like\s+to\s+order|shall\s+i\s+order|want\s+me\s+to\s+order|should\s+i\s+add)\b/i.test(
+    text,
+  );
+}
+
+function extractMessagePlainText(parts: unknown): string {
+  if (!parts || typeof parts !== 'object') return '';
+  const content = (parts as { content?: unknown }).content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter(
+        (p): p is { type: string; text: string } =>
+          Boolean(p) &&
+          typeof p === 'object' &&
+          (p as { type?: unknown }).type === 'text' &&
+          typeof (p as { text?: unknown }).text === 'string',
+      )
+      .map((p) => p.text)
+      .join(' ');
+  }
+  return '';
 }
 
 export function buildEmptyReplyFallback(params: {
@@ -757,7 +788,21 @@ export async function runGenieChat(params: {
     const cart = await loadActiveCart(db, user);
     if (isApprovalMessage(userMessage)) {
       if (cart.items.length === 0) {
-        const reply = 'Your cart is empty. What would you like to order?';
+        const [lastAssistant] = await db
+          .select({ parts: messages.parts })
+          .from(messages)
+          .where(and(eq(messages.conversationId, convId), eq(messages.role, 'assistant')))
+          .orderBy(desc(messages.createdAt))
+          .limit(1);
+        const lastText = extractMessagePlainText(lastAssistant?.parts);
+        const lang = detectMessageLanguage(userMessage);
+        const reply = isTextOrderOfferMessage(lastText)
+          ? lang === 'hinglish'
+            ? 'Ye dish abhi cart mein add nahi hui thi, isliye order place nahi hua. Kripya dish aur restaurant ka naam bata dein taaki main add karke preview dikha sakun.'
+            : 'That dish was not added to your cart yet, so no order was placed. Please type the dish name and restaurant name and I will add it and show the order preview.'
+          : lang === 'hinglish'
+            ? 'Aapka cart abhi khali hai. Aap kya order karna chahenge?'
+            : 'Your cart is currently empty. What would you like to order?';
         await db.insert(messages).values({
           conversationId: convId,
           role: 'assistant',
@@ -1172,6 +1217,7 @@ export async function runGenieChat(params: {
       mealTime,
       weather,
       pastOrdersHint,
+      userMessage,
     });
 
     const recentMessages = sliceRecentMessages(historyRows, 20);

@@ -5,7 +5,7 @@ import {
   isPriceLimitOnlyMessage,
   mergeConversationConstraints,
 } from '../src/agent/constraints.js';
-import { buildSystemPrompt } from '../src/agent/prompt.js';
+import { buildSystemPrompt, detectMessageLanguage } from '../src/agent/prompt.js';
 import {
   buildEmptyReplyFallback,
   filterToolsForUserMessage,
@@ -13,6 +13,7 @@ import {
   formatPreviewMessage,
   formatPreviewWarningForUser,
   formatToolErrorMessage,
+  isTextOrderOfferMessage,
   sanitizeSearchArgs,
 } from '../src/agent/run.js';
 import { emptyCart } from '../src/domain/cart.js';
@@ -426,5 +427,63 @@ describe('constraint extraction and merging', () => {
     });
     expect(withSpiceOnly).toContain('spice level 4+');
     expect(withSpiceOnly).toContain('spice level 3');
+  });
+
+  it('locks response language to the latest message and guards text-only order offers on empty cart', () => {
+    expect(detectMessageLanguage('suggest something for lunch')).toBe('english');
+    expect(detectMessageLanguage('chole bhature')).toBe('english');
+    expect(detectMessageLanguage('yes')).toBe('english');
+    expect(detectMessageLanguage('lunch ke liye kuch badiya batao')).toBe('hinglish');
+    expect(detectMessageLanguage('mujhe chole bhature chahiye')).toBe('hinglish');
+
+    const englishPrompt = buildSystemPrompt({
+      user: {
+        id: 'u1',
+        city: 'Bengaluru',
+        addressLine: '12, MG Road',
+        lat: 12.96,
+        lng: 77.58,
+        diet: 'veg',
+        allergens: [],
+        budget: 500,
+      },
+      constraints: {},
+      cart: emptyCart(),
+      mealTime: 'lunch',
+      weather: null,
+      pastOrdersHint: null,
+      userMessage: 'suggest something for lunch',
+    });
+    expect(englishPrompt).toContain("user's latest message is in ENGLISH");
+    expect(englishPrompt).toContain('Immediately call add_to_cart AND preview_order');
+    expect(englishPrompt).toContain('matches SEVERAL listed suggestions');
+
+    const hinglishPrompt = buildSystemPrompt({
+      user: {
+        id: 'u1',
+        city: 'Bengaluru',
+        addressLine: '12, MG Road',
+        lat: 12.96,
+        lng: 77.58,
+        diet: 'veg',
+        allergens: [],
+        budget: 500,
+      },
+      constraints: {},
+      cart: emptyCart(),
+      mealTime: 'lunch',
+      weather: null,
+      pastOrdersHint: null,
+      userMessage: 'lunch ke liye kuch badiya batao',
+    });
+    expect(hinglishPrompt).toContain("user's latest message is in Hinglish");
+
+    expect(
+      isTextOrderOfferMessage('Kya aap Chaat House 49 wala Chole Bhature (Rs 184) order karna chahenge?'),
+    ).toBe(true);
+    expect(isTextOrderOfferMessage('Would you like to order Chole Bhature from Chaat House 49?')).toBe(
+      true,
+    );
+    expect(isTextOrderOfferMessage('Here are some lunch options for you.')).toBe(false);
   });
 });
