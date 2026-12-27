@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   classifySpokenReplyDuringPreview,
   cleanTextForSpeech,
+  commitSpeechSegment,
+  createSpeechSessionState,
+  getFullSessionTranscript,
   normalizeVoiceTranscript,
+  updateSpeechSessionFromResults,
 } from '../../web/src/voice.js';
 
 describe('hands-free voice confirmation and speech formatting', () => {
@@ -71,5 +75,30 @@ describe('hands-free voice confirmation and speech formatting', () => {
     expect(spokenPreview).not.toContain('reply "yes"');
     expect(spokenPreview).toContain('Step 1 of 2');
     expect(spokenPreview).toContain('Say confirm order to confirm, or cancel to cancel.');
+  });
+
+  it('joins all speech result pieces in order, including across recognition restarts', () => {
+    let state = createSpeechSessionState();
+
+    // First segment returns multiple pieces in one session
+    state = updateSpeechSessionFromResults(state, [
+      { isFinal: true, transcript: 'order' },
+      { isFinal: true, transcript: 'chole bhature' },
+      { isFinal: false, transcript: 'from chaat' },
+    ]);
+    expect(getFullSessionTranscript(state)).toBe('order chole bhature from chaat');
+
+    // Browser restarts recognition mid-sentence -> previous pieces are committed
+    state = commitSpeechSegment(state);
+    expect(getFullSessionTranscript(state)).toBe('order chole bhature from chaat');
+
+    // Second segment continues with the rest of the sentence
+    state = updateSpeechSessionFromResults(state, [
+      { isFinal: true, transcript: 'house 49' },
+    ]);
+    expect(getFullSessionTranscript(state)).toBe('order chole bhature from chaat house 49');
+
+    // During a preview, a full dish sentence must NOT confirm
+    expect(classifySpokenReplyDuringPreview(getFullSessionTranscript(state))).toBe('other');
   });
 });

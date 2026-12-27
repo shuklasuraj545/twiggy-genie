@@ -99,3 +99,69 @@ export function cleanTextForSpeech(
 
   return cleaned;
 }
+
+export interface SpeechResultPiece {
+  isFinal: boolean;
+  transcript: string;
+}
+
+export interface SpeechSessionState {
+  committedFinal: string;
+  segmentFinal: string;
+  segmentInterim: string;
+}
+
+function joinTranscriptParts(parts: readonly string[]): string {
+  return parts
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function createSpeechSessionState(): SpeechSessionState {
+  return { committedFinal: '', segmentFinal: '', segmentInterim: '' };
+}
+
+export function updateSpeechSessionFromResults(
+  state: SpeechSessionState,
+  results: readonly SpeechResultPiece[],
+): SpeechSessionState {
+  const finalParts: string[] = [];
+  const interimParts: string[] = [];
+  for (const r of results) {
+    const t = r.transcript.trim();
+    if (!t) continue;
+    if (r.isFinal) {
+      finalParts.push(t);
+    } else {
+      interimParts.push(t);
+    }
+  }
+  return {
+    committedFinal: state.committedFinal,
+    segmentFinal: finalParts.join(' '),
+    segmentInterim: interimParts.join(' '),
+  };
+}
+
+export function commitSpeechSegment(state: SpeechSessionState): SpeechSessionState {
+  return {
+    committedFinal: joinTranscriptParts([
+      state.committedFinal,
+      state.segmentFinal,
+      state.segmentInterim,
+    ]),
+    segmentFinal: '',
+    segmentInterim: '',
+  };
+}
+
+export function getFullSessionTranscript(state: SpeechSessionState): string {
+  return joinTranscriptParts([
+    state.committedFinal,
+    state.segmentFinal,
+    state.segmentInterim,
+  ]);
+}
