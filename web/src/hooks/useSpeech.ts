@@ -1,145 +1,85 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  commitSpeechSegment,
-  createSpeechSessionState,
-  getFullSessionTranscript,
-  updateSpeechSessionFromResults,
-  type SpeechResultPiece,
-  type SpeechSessionState,
-} from '../voice';
+import { transcribeAudioApi } from '../api';
 
 export type SpeechLang = 'en-IN' | 'hi-IN';
 
-const SILENCE_SEND_DELAY_MS = 3500;
+const SILENCE_STOP_MS = 3000;
+const INITIAL_NO_SPEECH_STOP_MS = 6000;
+const MAX_RECORDING_MS = 30_000;
+const RMS_SPEECH_THRESHOLD = 0.02;
+const LEVEL_CHECK_INTERVAL_MS = 100;
 
-interface BrowserSpeechAlternative {
-  transcript: string;
-}
-
-interface BrowserSpeechResult {
-  readonly isFinal: boolean;
-  readonly length: number;
-  [index: number]: BrowserSpeechAlternative | undefined;
-}
-
-interface BrowserSpeechResultList {
-  readonly length: number;
-  [index: number]: BrowserSpeechResult | undefined;
-}
-
-interface BrowserSpeechEvent extends Event {
-  readonly resultIndex: number;
-  readonly results: BrowserSpeechResultList;
-}
-
-interface BrowserSpeechErrorEvent extends Event {
-  readonly error: string;
-}
-
-interface BrowserSpeechRecognition extends EventTarget {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onstart: (() => void) | null;
-  onresult: ((event: BrowserSpeechEvent) => void) | null;
-  onerror: ((event: BrowserSpeechErrorEvent) => void) | null;
-  onend: (() => void) | null;
-  start(): void;
-  stop(): void;
-  abort(): void;
-}
-
-type SpeechRecognitionCtor = new () => BrowserSpeechRecognition;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  const win = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+function pickSupportedAudioMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4',
+    'audio/wav',
+  ];
+  for (const mime of candidates) {
+    if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(mime)) {
+      return mime;
+    }
+  }
+  return '';
 }
 
 export function useSpeech(onFinalTranscript: (transcript: string) => void) {
-  const recognitionCtor = getSpeechRecognitionCtor();
-  const speechInputSupported = recognitionCtor !== null;
+  const speechInputSupported =
+    typeof window !== 'undefined' &&
+    typeof MediaRecorder !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia);
   const speechOutputSupported =
     typeof window !== 'undefined' && 'speechSynthesis' in window;
 
   const [lang, setLang] = useState<SpeechLang>('en-IN');
   const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [interimTranscript, setInterimTranscript] = useState('');
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [micError, setMicError] = useState<string | null>(null);
 
-  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
-  const silenceTimerRef = useRef<number | null>(null);
-  const sessionStateRef = useRef<SpeechSessionState>(createSpeechSessionState());
-  const sessionActiveRef = useRef(false);
-  const sentRef = useRef(false);
-  const fatalErrorRef = useRef(false);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const monitorTimerRef = useRef<number | null>(null);
+  const maxTimerRef = useRef<number | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const startedAtRef = useRef<number>(0);
+  const lastSpeechAtRef = useRef<number>(0);
+  const hadSpeechRef = useRef(false);
+  const abortUploadRef = useRef(false);
   const speakingRef = useRef(false);
   const mutedRef = useRef(false);
   const onFinalRef = useRef(onFinalTranscript);
+  const langRef = useRef<SpeechLang>(lang);
   onFinalRef.current = onFinalTranscript;
   mutedRef.current = muted;
+  langRef.current = lang;
 
-  const clearSilenceTimer = useCallback(() => {
-    if (silenceTimerRef.current !== null) {
-      window.clearTimeout(silenceTimerRef.current);
-      silenceTimerRef.current = null;
+  const cleanupMedia = useCallback(() => {
+    if (monitorTimerRef.current !== null) {
+      window.clearInterval(monitorTimerRef.current);
+      monitorTimerRef.current = null;
     }
-  }, []);
-
-  const teardownRecognition = useCallback(() => {
-    const rec = recognitionRef.current;
-    recognitionRef.current = null;
-    if (rec) {
-      rec.onstart = null;
-      rec.onresult = null;
-      rec.onerror = null;
-      rec.onend = null;
-      try {
-        rec.abort();
-      } catch {
-        // ignore abort errors
+    if (maxTimerRef.current !== null) {
+      window.clearTimeout(maxTimerRef.current);
+      maxTimerRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        track.stop();
       }
+      streamRef.current = null;
     }
   }, []);
-
-  const stopListening = useCallback(() => {
-    sessionActiveRef.current = false;
-    clearSilenceTimer();
-    teardownRecognition();
-    setListening(false);
-    setInterimTranscript('');
-    sessionStateRef.current = createSpeechSessionState();
-  }, [clearSilenceTimer, teardownRecognition]);
-
-  const finishAndSend = useCallback(() => {
-    if (sentRef.current) return;
-    sentRef.current = true;
-    sessionActiveRef.current = false;
-    clearSilenceTimer();
-    const fullText = getFullSessionTranscript(sessionStateRef.current);
-    sessionStateRef.current = createSpeechSessionState();
-    teardownRecognition();
-    setListening(false);
-    setInterimTranscript('');
-    if (fullText) {
-      onFinalRef.current(fullText);
-    } else {
-      setMicError('Nothing was heard. Please tap Mic and try again.');
-    }
-  }, [clearSilenceTimer, teardownRecognition]);
-
-  const scheduleSilenceSend = useCallback(() => {
-    clearSilenceTimer();
-    silenceTimerRef.current = window.setTimeout(() => {
-      finishAndSend();
-    }, SILENCE_SEND_DELAY_MS);
-  }, [clearSilenceTimer, finishAndSend]);
 
   const stopSpeaking = useCallback(() => {
     if (!speechOutputSupported) return;
@@ -152,6 +92,36 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
     setSpeaking(false);
   }, [speechOutputSupported]);
 
+  const stopListening = useCallback(() => {
+    abortUploadRef.current = true;
+    const rec = recorderRef.current;
+    recorderRef.current = null;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        // ignore stop errors
+      }
+    }
+    cleanupMedia();
+    chunksRef.current = [];
+    setListening(false);
+    setRecordingSeconds(0);
+  }, [cleanupMedia]);
+
+  const finishAndSend = useCallback(() => {
+    abortUploadRef.current = false;
+    const rec = recorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        cleanupMedia();
+        setListening(false);
+      }
+    }
+  }, [cleanupMedia]);
+
   const speak = useCallback(
     (text: string) => {
       if (!speechOutputSupported || mutedRef.current || !text.trim()) return;
@@ -160,7 +130,7 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
       try {
         window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = lang;
+        utterance.lang = langRef.current;
         utterance.onstart = () => {
           speakingRef.current = true;
           setSpeaking(true);
@@ -181,118 +151,164 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
         setSpeaking(false);
       }
     },
-    [lang, speechOutputSupported, stopListening],
+    [speechOutputSupported, stopListening],
   );
 
-  const launchRecognitionSegment = useCallback(() => {
-    if (!recognitionCtor || !sessionActiveRef.current || speakingRef.current) return;
-    teardownRecognition();
-
-    const rec = new recognitionCtor();
-    rec.lang = lang;
-    rec.continuous = true;
-    rec.interimResults = true;
-
-    rec.onstart = () => {
-      // Show "Listening..." only once recognition has really started.
-      if (sessionActiveRef.current && !speakingRef.current) {
-        setListening(true);
-      }
-    };
-
-    rec.onresult = (event) => {
-      const pieces: SpeechResultPiece[] = [];
-      for (let i = 0; i < event.results.length; i++) {
-        const res = event.results[i];
-        const alt = res?.[0]?.transcript ?? '';
-        pieces.push({ isFinal: Boolean(res?.isFinal), transcript: alt });
-      }
-      sessionStateRef.current = updateSpeechSessionFromResults(
-        sessionStateRef.current,
-        pieces,
-      );
-      const fullSoFar = getFullSessionTranscript(sessionStateRef.current);
-      setInterimTranscript(fullSoFar);
-      if (fullSoFar) {
-        scheduleSilenceSend();
-      }
-    };
-
-    rec.onerror = (event) => {
-      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-        fatalErrorRef.current = true;
-        sessionActiveRef.current = false;
-        clearSilenceTimer();
-        setMicError(
-          'Microphone permission was denied. Please allow microphone access in your browser settings and try again.',
-        );
-      } else if (event.error === 'no-speech') {
-        // Keep session alive if we already heard words; otherwise wait until restart/timeout.
-        if (!getFullSessionTranscript(sessionStateRef.current)) {
-          setMicError('No speech detected. Please tap the mic and try again.');
-        }
-      } else if (event.error !== 'aborted') {
-        fatalErrorRef.current = true;
-        sessionActiveRef.current = false;
-        clearSilenceTimer();
-        setMicError('Voice input stopped unexpectedly. Please try again.');
-      }
-    };
-
-    rec.onend = () => {
-      recognitionRef.current = null;
-      sessionStateRef.current = commitSpeechSegment(sessionStateRef.current);
-
-      // If the browser restarted recognition mid-sentence before our 2.5s silence timer,
-      // keep listening and preserve all words heard so far.
-      if (
-        sessionActiveRef.current &&
-        !sentRef.current &&
-        !fatalErrorRef.current &&
-        !speakingRef.current
-      ) {
-        launchRecognitionSegment();
-        return;
-      }
-
-      setListening(false);
-      if (!sentRef.current && !fatalErrorRef.current) {
-        finishAndSend();
-        return;
-      }
-      setInterimTranscript('');
-    };
-
-    recognitionRef.current = rec;
-    try {
-      rec.start();
-    } catch {
-      recognitionRef.current = null;
-      sessionActiveRef.current = false;
-      clearSilenceTimer();
-      setListening(false);
-      setMicError('Could not start voice input. Please try again.');
-    }
-  }, [clearSilenceTimer, finishAndSend, lang, recognitionCtor, scheduleSilenceSend, teardownRecognition]);
-
-  const startListening = useCallback(() => {
-    if (!recognitionCtor) return;
-    // Never listen while the app is speaking: stop speech first.
+  const startListening = useCallback(async () => {
+    if (!speechInputSupported || transcribing) return;
+    // Never listen while the app is speaking.
     if (speakingRef.current) {
       stopSpeaking();
     }
-    clearSilenceTimer();
-    teardownRecognition();
+    stopListening();
     setMicError(null);
-    setInterimTranscript('');
-    sessionStateRef.current = createSpeechSessionState();
-    sentRef.current = false;
-    fatalErrorRef.current = false;
-    sessionActiveRef.current = true;
-    // Do NOT set listening=true yet; wait for rec.onstart.
-    setListening(false);
-    launchRecognitionSegment();
-  }, [clearSilenceTimer, launchRecognitionSegment, recognitionCtor, stopSpeaking, teardownRecognition]);
+    abortUploadRef.current = false;
+    chunksRef.current = [];
+    hadSpeechRef.current = false;
+
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setMicError(
+          'Microphone permission was denied. Please allow microphone access in your browser settings and try again.',
+        );
+      } else {
+        setMicError('Could not access microphone. Please type your message instead.');
+      }
+      return;
+    }
+
+    streamRef.current = stream;
+    const preferredMime = pickSupportedAudioMimeType();
+    let rec: MediaRecorder;
+    try {
+      rec = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+    } catch {
+      cleanupMedia();
+      setMicError('Audio recording is not supported in this browser. Please type your message.');
+      return;
+    }
+
+    recorderRef.current = rec;
+    const now = Date.now();
+    startedAtRef.current = now;
+    lastSpeechAtRef.current = now;
+
+    rec.ondataavailable = (evt) => {
+      if (evt.data && evt.data.size > 0) {
+        chunksRef.current.push(evt.data);
+      }
+    };
+
+    rec.onstop = () => {
+      const shouldAbort = abortUploadRef.current;
+      const recordedChunks = chunksRef.current;
+      const durationSeconds = Math.min(
+        MAX_RECORDING_MS / 1000,
+        Math.max(0, (Date.now() - startedAtRef.current) / 1000),
+      );
+      const hadSpeech = hadSpeechRef.current;
+      const mimeType = rec.mimeType || preferredMime || 'audio/webm';
+
+      recorderRef.current = null;
+      chunksRef.current = [];
+      cleanupMedia();
+      setListening(false);
+      setRecordingSeconds(0);
+
+      if (shouldAbort) return;
+
+      if (!hadSpeech || recordedChunks.length === 0) {
+        setMicError('Nothing was heard. Please tap Mic and try again.');
+        return;
+      }
+
+      const blob = new Blob(recordedChunks, { type: mimeType });
+      if (blob.size === 0) {
+        setMicError('Nothing was heard. Please tap Mic and try again.');
+        return;
+      }
+
+      setTranscribing(true);
+      void transcribeAudioApi(blob, {
+        durationSeconds,
+        hadSpeech,
+        lang: langRef.current,
+      })
+        .then((transcript) => {
+          if (!transcript) {
+            setMicError('Nothing clear was heard. Please try again or type your message.');
+            return;
+          }
+          onFinalRef.current(transcript);
+        })
+        .catch((err) => {
+          setMicError(
+            err instanceof Error
+              ? err.message
+              : 'Could not transcribe audio. Please type your message.',
+          );
+        })
+        .finally(() => {
+          setTranscribing(false);
+        });
+    };
+
+    // Set up lightweight Web Audio RMS monitor for 3s silence auto-stop.
+    try {
+      const ctx = new AudioContext();
+      audioCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+      const samples = new Uint8Array(analyser.fftSize);
+
+      monitorTimerRef.current = window.setInterval(() => {
+        analyser.getByteTimeDomainData(samples);
+        let sumSq = 0;
+        for (let i = 0; i < samples.length; i++) {
+          const norm = ((samples[i] ?? 128) - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / samples.length);
+        const t = Date.now();
+        setRecordingSeconds(Math.floor((t - startedAtRef.current) / 1000));
+
+        if (rms > RMS_SPEECH_THRESHOLD) {
+          hadSpeechRef.current = true;
+          lastSpeechAtRef.current = t;
+        } else if (hadSpeechRef.current && t - lastSpeechAtRef.current >= SILENCE_STOP_MS) {
+          finishAndSend();
+        } else if (!hadSpeechRef.current && t - startedAtRef.current >= INITIAL_NO_SPEECH_STOP_MS) {
+          finishAndSend();
+        }
+      }, LEVEL_CHECK_INTERVAL_MS);
+    } catch {
+      // If AudioContext is unavailable, user can still click Mic again to stop & send,
+      // and maxTimerRef caps recording at 30 seconds.
+      hadSpeechRef.current = true;
+    }
+
+    maxTimerRef.current = window.setTimeout(() => {
+      finishAndSend();
+    }, MAX_RECORDING_MS);
+
+    try {
+      rec.start(250);
+      setListening(true);
+    } catch {
+      recorderRef.current = null;
+      cleanupMedia();
+      setListening(false);
+      setMicError('Could not start recording. Please type your message.');
+    }
+  }, [cleanupMedia, finishAndSend, speechInputSupported, stopListening, stopSpeaking, transcribing]);
 
   const toggleMute = useCallback(() => {
     setMuted((prev) => {
@@ -317,9 +333,10 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
     lang,
     setLang,
     listening,
+    transcribing,
     speaking,
     muted,
-    interimTranscript,
+    recordingSeconds,
     micError,
     setMicError,
     startListening,

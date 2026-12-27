@@ -211,6 +211,55 @@ export async function createMcpToken(): Promise<{ token: string; expires_at: str
   });
 }
 
+export async function transcribeAudioApi(
+  blob: Blob,
+  options: { durationSeconds: number; hadSpeech: boolean; lang: 'en-IN' | 'hi-IN' },
+): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch('/api/voice/transcribe', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': blob.type || 'audio/webm',
+        'x-audio-duration': String(Math.round(options.durationSeconds * 10) / 10),
+        'x-had-speech': options.hadSpeech ? 'true' : 'false',
+        'x-audio-lang': options.lang,
+      },
+      body: blob,
+    });
+  } catch {
+    throw new Error('Cannot reach the server to transcribe audio. Please type your message.');
+  }
+
+  const text = await res.text();
+  let data: { transcript?: string; error?: { code?: string; message?: string } } | null = null;
+  if (text) {
+    try {
+      data = JSON.parse(text) as {
+        transcript?: string;
+        error?: { code?: string; message?: string };
+      };
+    } catch {
+      // ignore non-JSON body
+    }
+  }
+
+  if (res.status === 429) {
+    throw new Error(
+      data?.error?.message ??
+        'Voice transcription is busy right now. Please try again in a minute or type your message.',
+    );
+  }
+  if (!res.ok) {
+    throw new Error(
+      data?.error?.message ?? 'Could not transcribe audio. Please try again or type your message.',
+    );
+  }
+
+  return (data?.transcript ?? '').trim();
+}
+
 export async function logout(): Promise<void> {
   await requestJson('/api/auth/logout', { method: 'POST' });
 }

@@ -13,6 +13,8 @@ import { createCommerceRouter } from './http/commerce.js';
 import { createEvalRouter } from './http/eval.js';
 import { createOrdersRouter } from './http/orders.js';
 import { createProfileRouter } from './http/profile.js';
+import { createVoiceRouter } from './http/voice.js';
+import type { AudioTranscriber } from './agent/transcribe.js';
 import { createMcpExpressMiddleware } from './mcp/handler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -21,6 +23,7 @@ export function createApp(
   db: Database,
   simulator: OrderSimulator = new OrderSimulator(db),
   getPort: () => number = () => 3000,
+  options?: { transcriber?: AudioTranscriber },
 ) {
   const app = express();
   app.set('trust proxy', 1);
@@ -36,6 +39,7 @@ export function createApp(
   app.use('/api/auth', createAuthRouter(db));
   app.use('/api/me', createProfileRouter(db));
   app.use('/api/eval', createEvalRouter(db));
+  app.use('/api/voice', createVoiceRouter(db, options?.transcriber));
   app.use('/api', createChatRouter(db, getPort));
   app.use('/api', createCommerceRouter(db));
   app.use('/api', createOrdersRouter(db, simulator));

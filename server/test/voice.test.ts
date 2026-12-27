@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   classifySpokenReplyDuringPreview,
   cleanTextForSpeech,
@@ -8,6 +9,11 @@ import {
   normalizeVoiceTranscript,
   updateSpeechSessionFromResults,
 } from '../../web/src/voice.js';
+import { buildTranscriptionPrompt, type TranscribeAudioInput } from '../src/agent/transcribe.js';
+import { createApp } from '../src/app.js';
+import { createApiToken } from '../src/auth/tokens.js';
+import { createDbConnection, type DbConnection } from '../src/db/client.js';
+import { createTestUser, ensureSeeded } from './helpers.js';
 
 describe('hands-free voice confirmation and speech formatting', () => {
   it('accepts only the exact spoken phrase "confirm order" to confirm and "cancel" to cancel', () => {
@@ -108,5 +114,159 @@ describe('hands-free voice confirmation and speech formatting', () => {
     expect(classifySpokenReplyDuringPreview('yes')).toBe('ignore_approval');
     expect(classifySpokenReplyDuringPreview('okay sure')).toBe('other');
     expect(classifySpokenReplyDuringPreview('confirm order')).toBe('confirm');
+  });
+
+  it('transcription prompt never suggests "confirm order"', () => {
+    expect(buildTranscriptionPrompt('en-IN').toLowerCase()).not.toContain('confirm order');
+    expect(buildTranscriptionPrompt('hi-IN').toLowerCase()).not.toContain('confirm order');
+  });
+});
+
+describe('POST /api/voice/transcribe (fake transcriber)', () => {
+  let conn: DbConnection;
+  let baseUrl: string;
+  let token: string;
+  let closeServer: () => Promise<void>;
+  let calls: TranscribeAudioInput[] = [];
+  let nextError: Error | null = null;
+  let nextTranscript = 'order chole bhature from chaat house 49';
+
+  beforeAll(async () => {
+    conn = createDbConnection('test');
+    await ensureSeeded(conn.db);
+    const user = await createTestUser(conn.db, { city: 'Bengaluru', diet: 'veg' });
+    ({ token } = await createApiToken(conn.db, user.id, 'external', 3600));
+
+    const { app } = createApp(conn.db, undefined, () => 0, {
+      transcriber: async (input) => {
+        calls.push(input);
+        if (nextError) throw nextError;
+        return nextTranscript;
+      },
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const addr = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+    closeServer = () => new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  afterAll(async () => {
+    await closeServer();
+    await conn.close();
+  });
+
+  it('rejects unauthenticated requests with 401', async () => {
+    const res = await fetch(`${baseUrl}/api/voice/transcribe`, {
+      method: 'POST',
+      headers: { 'content-type': 'audio/webm' },
+      body: new Uint8Array([1, 2, 3]),
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('skips transcriber for empty or silent audio and rejects >30s or unsupported MIME types', async () => {
+    calls = [];
+    nextError = null;
+
+    // Empty body
+    const emptyRes = await fetch(`${baseUrl}/api/voice/transcribe`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'audio/webm',
+        'x-audio-duration': '2',
+        'x-had-speech': 'true',
+      },
+      body: new Uint8Array([]),
+    });
+    expect(emptyRes.status).toBe(200);
+    expect(await emptyRes.json()).toEqual({ transcript: '' });
+    expect(calls).toHaveLength(0);
+
+    // Silent audio (x-had-speech: false)
+    const silentRes = await fetch(`${baseUrl}/api/voice/transcribe`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'audio/webm',
+        'x-audio-duration': '3',
+        'x-had-speech': 'false',
+      },
+      body: new Uint8Array([1, 2, 3, 4]),
+    });
+    expect(silentRes.status).toBe(200);
+    expect(await silentRes.json()).toEqual({ transcript: '' });
+    expect(calls).toHaveLength(0);
+
+    // Duration > 30s
+    const tooLongRes = await fetch(`${baseUrl}/api/voice/transcribe`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'audio/webm',
+        'x-audio-duration': '31',
+        'x-had-speech': 'true',
+      },
+      body: new Uint8Array([1, 2, 3, 4]),
+    });
+    expect(tooLongRes.status).toBe(400);
+    expect(calls).toHaveLength(0);
+
+    // Unsupported MIME type
+    const badMimeRes = await fetch(`${baseUrl}/api/voice/transcribe`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/octet-stream',
+        'x-audio-duration': '3',
+        'x-had-speech': 'true',
+      },
+      body: new Uint8Array([1, 2, 3, 4]),
+    });
+    expect(badMimeRes.status).toBe(400);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('transcribes valid audio/webm;codecs=opus and maps rate limits to HTTP 429', async () => {
+    calls = [];
+    nextError = null;
+    nextTranscript = 'order chole bhature from chaat house 49';
+
+    const okRes = await fetch(`${baseUrl}/api/voice/transcribe`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'audio/webm;codecs=opus',
+        'x-audio-duration': '4.2',
+        'x-had-speech': 'true',
+        'x-audio-lang': 'en-IN',
+      },
+      body: new Uint8Array([10, 20, 30, 40]),
+    });
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual({
+      transcript: 'order chole bhature from chaat house 49',
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.mimeType).toBe('audio/webm');
+    expect(calls[0]?.lang).toBe('en-IN');
+
+    // Rate limit -> 429 with plain-word message
+    nextError = Object.assign(new Error('RESOURCE_EXHAUSTED'), { statusCode: 429 });
+    const rlRes = await fetch(`${baseUrl}/api/voice/transcribe`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'audio/webm',
+        'x-audio-duration': '2',
+        'x-had-speech': 'true',
+      },
+      body: new Uint8Array([1, 2, 3]),
+    });
+    expect(rlRes.status).toBe(429);
+    const rlJson = (await rlRes.json()) as { error: { code: string; message: string } };
+    expect(rlJson.error.code).toBe('RATE_LIMITED');
+    expect(rlJson.error.message.toLowerCase()).toContain('type your message');
   });
 });

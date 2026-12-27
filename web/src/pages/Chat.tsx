@@ -714,7 +714,7 @@ export function Chat({
             )}
           </div>
           <div className="border-t border-stone-200 bg-white p-3 space-y-2">
-            {(speech.micError || voiceNotice || speech.listening || speech.interimTranscript) && (
+            {(speech.micError || voiceNotice || speech.listening || speech.transcribing) && (
               <div
                 className={`text-xs rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 ${
                   speech.micError
@@ -727,9 +727,9 @@ export function Chat({
                 <span>
                   {speech.micError ??
                     voiceNotice ??
-                    (speech.interimTranscript
-                      ? `Listening: ${speech.interimTranscript}`
-                      : 'Listening… speak now.')}
+                    (speech.transcribing
+                      ? 'Transcribing…'
+                      : `Listening… (${speech.recordingSeconds}s / 30s) — click "Stop & send" or pause 3s`)}
                 </span>
                 {(speech.micError || voiceNotice) && (
                   <button
@@ -748,7 +748,7 @@ export function Chat({
             <div className="flex items-center gap-2">
               <div className="flex-1 min-w-0">
                 <Composer
-                  disabled={busy}
+                  disabled={busy || speech.transcribing}
                   onSend={(text) => {
                     lastInputWasVoiceRef.current = false;
                     setVoiceNotice(null);
@@ -762,7 +762,7 @@ export function Chat({
                   <select
                     aria-label="Voice language"
                     value={speech.lang}
-                    disabled={busy || speech.listening}
+                    disabled={busy || speech.listening || speech.transcribing}
                     onChange={(e) => speech.setLang(e.target.value as 'en-IN' | 'hi-IN')}
                     className="rounded-xl border border-stone-300 bg-white px-2 py-2.5 text-xs text-stone-700 focus:outline-none focus:ring-2 focus:ring-orange-500"
                   >
@@ -771,13 +771,13 @@ export function Chat({
                   </select>
                   <button
                     type="button"
-                    aria-label={speech.listening ? 'Send voice message now' : 'Start voice input'}
-                    disabled={busy}
+                    aria-label={speech.listening ? 'Stop and send voice message' : 'Start voice input'}
+                    disabled={busy || speech.transcribing}
                     onClick={() => {
                       if (speech.listening) {
                         speech.finishAndSend();
                       } else {
-                        speech.startListening();
+                        void speech.startListening();
                       }
                     }}
                     className={`rounded-xl px-3 py-2.5 text-xs font-medium border shrink-0 transition-colors disabled:opacity-50 ${
@@ -786,7 +786,7 @@ export function Chat({
                         : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-50'
                     }`}
                   >
-                    {speech.listening ? 'Send now' : 'Mic'}
+                    {speech.transcribing ? 'Transcribing…' : speech.listening ? 'Stop & send' : 'Mic'}
                   </button>
                 </>
               )}
