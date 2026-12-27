@@ -17,7 +17,7 @@ import type { Database } from '../db/client.js';
 import { confirmations, conversations, messages } from '../db/schema.js';
 import { loadActiveCart, voidOpenConfirmations } from '../domain/cart.js';
 import type { StoredConstraints } from '../domain/confirmation.js';
-import { mergeDietAndAllergens, stricterDiet } from '../domain/diet.js';
+import { mergeDietAndAllergens, stricterDiet, type Diet } from '../domain/diet.js';
 import { extractMainIngredient, findMilderSwapOptions } from '../domain/menu.js';
 import type { UserContext } from '../domain/search.js';
 import { handlePendingApproval, isApprovalMessage, isRejectionMessage } from './approval.js';
@@ -126,6 +126,62 @@ export function formatToolErrorMessage(rawText: string | undefined, fallback: st
   }
 
   return trimmed;
+}
+
+export function buildEmptyReplyFallback(params: {
+  city: string;
+  diet: Diet;
+  allergens: string[];
+  constraints: StoredConstraints;
+  hints?: {
+    hasHiddenCount?: boolean;
+    maxPrice?: number;
+    maxEta?: number;
+    minSpice?: number;
+  };
+}): string {
+  const { city, diet, allergens, constraints, hints } = params;
+  const maxPrice = constraints.max_total ?? hints?.maxPrice;
+  const maxEta = constraints.max_eta_minutes ?? hints?.maxEta;
+  const minSpice = hints?.minSpice;
+
+  const blockers: string[] = [];
+  if (hints?.hasHiddenCount) {
+    blockers.push('some matching dishes were blocked by your diet or allergen rules');
+  }
+  if (diet !== 'nonveg') {
+    blockers.push(`your ${diet} diet`);
+  }
+  if (allergens.length > 0) {
+    blockers.push(`your allergen restrictions (${allergens.join(', ')})`);
+  }
+  if (maxPrice !== undefined) {
+    blockers.push(`a price limit of Rs ${maxPrice}`);
+  }
+  if (maxEta !== undefined) {
+    blockers.push(`a delivery time limit of ${maxEta} minutes`);
+  }
+  if (minSpice !== undefined && minSpice >= 4) {
+    blockers.push(`spice level ${minSpice}+`);
+  }
+
+  const reason =
+    blockers.length > 0
+      ? `I could not find a matching dish in ${city} with ${blockers.join(', ')}.`
+      : `I could not find a matching dish in ${city} for that request.`;
+
+  let suggestion: string;
+  if (maxPrice !== undefined) {
+    suggestion = `You can try raising your price limit (for example, "budget is ${maxPrice + 200}" or "any price").`;
+  } else if (maxEta !== undefined) {
+    suggestion = 'You can try a longer delivery time (for example, "under 45 minutes" or "any time").';
+  } else if (minSpice !== undefined && minSpice >= 4) {
+    suggestion = 'You can try spice level 3 instead.';
+  } else {
+    suggestion = `You can try naming a different dish or cuisine in ${city}.`;
+  }
+
+  return `${reason} ${suggestion}`;
 }
 
 export interface PreviewStructuredResult {
@@ -1120,10 +1176,39 @@ export async function runGenieChat(params: {
 
     const recentMessages = sliceRecentMessages(historyRows, 20);
     let hadToolError = false;
+    const emptyReplyHints: {
+      hasHiddenCount?: boolean;
+      maxPrice?: number;
+      maxEta?: number;
+      minSpice?: number;
+    } = {};
     const wrappedTools = wrapMcpTools(rawTools, storedConstraints, userMessage, () => {
       hadToolError = true;
     });
     const tools = filterToolsForUserMessage(wrappedTools, userMessage);
+    for (const toolName of ['search_restaurants', 'get_menu'] as const) {
+      const t = tools[toolName];
+      if (t?.execute) {
+        const origExec = t.execute;
+        tools[toolName] = {
+          ...t,
+          execute: async (input, options) => {
+            if (input && typeof input === 'object') {
+              const args = input as Record<string, unknown>;
+              if (typeof args.max_price === 'number') emptyReplyHints.maxPrice = args.max_price;
+              if (typeof args.max_eta_minutes === 'number') emptyReplyHints.maxEta = args.max_eta_minutes;
+              if (typeof args.min_spice === 'number') emptyReplyHints.minSpice = args.min_spice;
+            }
+            const out = await origExec(input, options);
+            const sc = (out as { structuredContent?: { hidden_count?: number } })?.structuredContent;
+            if (typeof sc?.hidden_count === 'number' && sc.hidden_count > 0) {
+              emptyReplyHints.hasHiddenCount = true;
+            }
+            return out;
+          },
+        } as Tool;
+      }
+    }
     // Expose all tools except place_order to the model? No, keep place_order or let schema/domain block it;
     // actually, removing place_order from model tools or keeping it blocked by AWAITING_APPROVAL both enforce it.
     // Domain already blocks genie place_order with AWAITING_APPROVAL!
@@ -1210,6 +1295,34 @@ export async function runGenieChat(params: {
                 role: 'assistant',
                 parts: { role: 'assistant', content: deterministicPreviewText },
               });
+            } else {
+              const hasAssistantText = response.messages.some((msg) => {
+                if (msg.role !== 'assistant') return false;
+                if (typeof msg.content === 'string') return msg.content.trim().length > 0;
+                if (Array.isArray(msg.content)) {
+                  return msg.content.some(
+                    (p) =>
+                      (p as { type?: string; text?: string }).type === 'text' &&
+                      typeof (p as { text?: string }).text === 'string' &&
+                      (p as { text: string }).text.trim().length > 0,
+                  );
+                }
+                return false;
+              });
+              if (!hasAssistantText) {
+                const fallbackText = buildEmptyReplyFallback({
+                  city: user.city,
+                  diet: user.diet,
+                  allergens: user.allergens,
+                  constraints: storedConstraints,
+                  hints: emptyReplyHints,
+                });
+                await db.insert(messages).values({
+                  conversationId: convId!,
+                  role: 'assistant',
+                  parts: { role: 'assistant', content: fallbackText },
+                });
+              }
             }
             if (!latestPreviewConfId) {
               await voidOpenConfirmations(db, user.id);
@@ -1262,8 +1375,27 @@ export async function runGenieChat(params: {
                 }),
               );
             } else {
-              for (const part of bufferedTextParts) {
-                writer.write(part);
+              const hasNonEmptyText = bufferedTextParts.some(
+                (part) =>
+                  part.type === 'text-delta' &&
+                  typeof part.delta === 'string' &&
+                  part.delta.trim().length > 0,
+              );
+              if (hasNonEmptyText) {
+                for (const part of bufferedTextParts) {
+                  writer.write(part);
+                }
+              } else {
+                writeFixedText(
+                  writer,
+                  buildEmptyReplyFallback({
+                    city: user.city,
+                    diet: user.diet,
+                    allergens: user.allergens,
+                    constraints: storedConstraints,
+                    hints: emptyReplyHints,
+                  }),
+                );
               }
             }
             writer.write(value);

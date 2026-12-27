@@ -7,6 +7,7 @@ import {
 } from '../src/agent/constraints.js';
 import { buildSystemPrompt } from '../src/agent/prompt.js';
 import {
+  buildEmptyReplyFallback,
   filterToolsForUserMessage,
   formatAgentError,
   formatPreviewMessage,
@@ -398,5 +399,32 @@ describe('constraint extraction and merging', () => {
       pastOrdersHint: null,
     });
     expect(prompt).not.toContain('Rs X is above your usual budget of Rs Y');
+  });
+
+  it('builds a safe plain-word fallback when a turn would end with no text', () => {
+    const withPriceLimit = buildEmptyReplyFallback({
+      city: 'Bengaluru',
+      diet: 'veg',
+      allergens: ['dairy', 'peanut'],
+      constraints: { max_total: 300 },
+      hints: { hasHiddenCount: true },
+    });
+    expect(withPriceLimit).toContain('Bengaluru');
+    expect(withPriceLimit).toContain('veg diet');
+    expect(withPriceLimit).toContain('dairy, peanut');
+    expect(withPriceLimit).toContain('Rs 300');
+    expect(withPriceLimit).toContain('raising your price limit');
+    expect(withPriceLimit.toLowerCase()).not.toContain('remove your allergen');
+    expect(withPriceLimit.toLowerCase()).not.toContain('relax your diet');
+
+    const withSpiceOnly = buildEmptyReplyFallback({
+      city: 'Chennai',
+      diet: 'nonveg',
+      allergens: [],
+      constraints: {},
+      hints: { minSpice: 4 },
+    });
+    expect(withSpiceOnly).toContain('spice level 4+');
+    expect(withSpiceOnly).toContain('spice level 3');
   });
 });
