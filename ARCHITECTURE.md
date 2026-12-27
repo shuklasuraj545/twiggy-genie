@@ -314,7 +314,7 @@ Order = { order_id, status, restaurant_name, items, total, eta_minutes, placed_a
 - `CartPanel`: refetch after every mutating tool result and on turn end. Shows quantities, total, ETA, over-budget warning.
 - `ConfirmCard`: items, total, address, expiry, Confirm and Cancel. Above ₹2,000 it shows "Confirm 1 of 2".
 - `OrderTracker`: five-step timeline from SSE, cancel button in the first two states. Post order status changes as chat messages as well as in the tracker panel.
-- Voice: Web Speech API push-to-talk; spoken replies off by default; hide controls if unsupported. Transcripts fill the input and are **not auto-sent**, so a misheard "yes" cannot order.
+- Voice: hands-free Web Speech API (`en-IN` and `hi-IN`). When the user stops speaking, the message auto-sends. When a preview is waiting, only the exact spoken phrase `"confirm order"` confirms it (twice, as two separate turns, above ₹2,000); spoken `"cancel"` cancels; spoken `"yes"` or other approval phrases are ignored. Typed `"yes"` works as before. Spoken messages get `SpeechSynthesis` replies (stripping order IDs and symbols, and instructing the user to say `"confirm order"`). Never listens while speaking. Includes a stop/mute button; hides mic controls if unsupported and explains permission denial.
 - Demo presets (fresh users): veg+peanut; jain+gluten; nonveg+egg; nonveg. Each via a `POST /api/auth/demo` endpoint that sets a session cookie.
 - Loading, error and empty states; keyboard accessible; render model and restaurant text as plain text or sanitised markdown.
 
@@ -510,6 +510,7 @@ For a local `http://` URL add `"--allow-http"` to args.
 | 2026-12-25 | 9 | Less-spicy swap checks same main ingredient first; if none, offers best milder dish in same restaurant & category and asks before changing cart | Avoid false "none exists" or silent ingredient switches |
 | 2026-12-25 | 9 | Approval requires immediately previous assistant message to be that preview's confirmation request; swap offers stored server-side; "make it two" on empty cart carries quantity once; ingredient-only queries list up to 3 options | Prevent unsafe order placement on swap confirmation and improve multi-turn UX |
 | 2026-12-26 | 9 | Show up to 5 options everywhere chat lists options; add read-only side-by-side dish comparison ("compare X and Y") | More options per turn and safe dish comparison |
+| 2026-12-27 | 10 | Hands-free voice auto-send replaces "never auto-send"; exact spoken `"confirm order"` required (twice above ₹2,000), spoken `"yes"` ignored, spoken `"cancel"` cancels, TTS strips order IDs/symbols, never listens while speaking, stop/mute button, `en-IN`/`hi-IN` | Safe hands-free voice ordering |
 
 ## Appendix: `EVAL_NOTES.md` template
 

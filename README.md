@@ -128,6 +128,14 @@ All tools are served over `/mcp` using MCP SDK v2. User ID, channel, and deliver
 - **User isolation:** Users can only read or modify their own cart, conversations, confirmations, and orders.
 - **Delivery address integrity:** Always read from the authenticated user's `users` row.
 
+## Voice
+
+The web chat supports hands-free voice via the browser Web Speech API (`en-IN` and `hi-IN`):
+- Tap **Mic** and speak; when you stop speaking, the message sends automatically.
+- When an order preview is waiting, **only the exact spoken phrase `"confirm order"`** confirms it (twice, as two separate turns, for orders above Rs 2,000). A spoken `"yes"` does **not** confirm. Spoken `"cancel"` cancels the preview. Typed `"yes"` continues to work as before.
+- If you spoke your message, Genie reads the reply aloud via `SpeechSynthesis` while still showing the text—order IDs and formatting symbols are skipped, and pending previews prompt you to say `"confirm order"`.
+- The mic never listens while Genie is speaking. A **Stop / Mute** button is provided, and mic controls are hidden automatically in browsers that do not support Web Speech.
+
 ## Simulated Order Status
 
 Order statuses (`PLACED` → `ACCEPTED` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED`) are **SIMULATED** for demo purposes. By default, `SIM_STEP_SECONDS=30`, so all 4 transitions finish in about **120 seconds (2 minutes)** even if the real dish ETA is longer (for example, 21–56 minutes). Tool responses from `place_order` and `track_order` include a `status_note` field explaining this. Orders can be cancelled only while in `PLACED` or `ACCEPTED` status.

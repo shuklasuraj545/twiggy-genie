@@ -16,6 +16,8 @@ import { SafeMarkdown } from '../components/SafeMarkdown';
 import { ToolTrace } from '../components/ToolTrace';
 import { useCart } from '../hooks/useCart';
 import { useOrderStream } from '../hooks/useOrderStream';
+import { useSpeech } from '../hooks/useSpeech';
+import { classifySpokenReplyDuringPreview, cleanTextForSpeech } from '../voice';
 
 function extractTextFromSavedParts(parts: unknown): string {
   if (!parts || typeof parts !== 'object') return '';
@@ -108,7 +110,14 @@ export function Chat({
     useState<PendingConfirmationInfo | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const actionInFlightRef = useRef(false);
+  const lastInputWasVoiceRef = useRef(false);
+  const sendVoiceMessageRef = useRef<(transcript: string) => void>(() => {});
+
+  const speech = useSpeech((transcript) => {
+    sendVoiceMessageRef.current(transcript);
+  });
 
   const handleOrderPlaced = useCallback((order: Order) => {
     setActiveTab('orders');
@@ -122,17 +131,20 @@ export function Chat({
   const { orders, statusMessages, streamError } = useOrderStream(true, handleOrderPlaced);
   const [historyLoading, setHistoryLoading] = useState(Boolean(convIdRef.current));
 
-  const syncPendingConfirmation = useCallback(async (cid?: string) => {
+  const syncPendingConfirmation = useCallback(async (cid?: string): Promise<PendingConfirmationInfo | null> => {
     const targetId = cid ?? convIdRef.current;
     if (!targetId) {
       setPendingConfirmation(null);
-      return;
+      return null;
     }
     try {
       const data = await fetchConversation(targetId);
-      setPendingConfirmation(data?.pendingConfirmation ?? null);
+      const next = data?.pendingConfirmation ?? null;
+      setPendingConfirmation(next);
+      return next;
     } catch {
       // Leave state unchanged on transient error; Retry button lets user refresh safely
+      return null;
     }
   }, []);
 
@@ -186,10 +198,28 @@ export function Chat({
 
   const { messages, setMessages, sendMessage, status, error, clearError } = useChat({
     transport,
-    onFinish: () => {
+    onFinish: ({ message }) => {
       actionInFlightRef.current = false;
       void refresh();
-      void syncPendingConfirmation();
+      void syncPendingConfirmation().then((latestPending) => {
+        if (!lastInputWasVoiceRef.current) return;
+        const replyText = message.parts
+          .filter(isTextUIPart)
+          .map((p) => p.text)
+          .join('')
+          .trim();
+        if (!replyText) return;
+        const hasPending = latestPending !== null;
+        const isHighValue = latestPending?.required_approvals === 2;
+        const stepNumber = latestPending ? latestPending.approvals + 1 : undefined;
+        speech.speak(
+          cleanTextForSpeech(replyText, {
+            hasPendingPreview: hasPending,
+            isHighValue,
+            stepNumber,
+          }),
+        );
+      });
     },
     onError: () => {
       actionInFlightRef.current = false;
@@ -323,12 +353,40 @@ export function Chat({
   const chatErrorText = formatUiChatError(error);
   const cartItemCount = cart.items.reduce((sum, i) => sum + i.quantity, 0);
 
-  function handleConfirmationAction(choice: 'yes' | 'no') {
+  function handleConfirmationAction(choice: 'yes' | 'no', fromVoice = false) {
     if (busy || actionInFlightRef.current || !pendingActive) return;
     actionInFlightRef.current = true;
+    lastInputWasVoiceRef.current = fromVoice;
+    setVoiceNotice(null);
     clearError();
     void sendMessage({ text: choice });
   }
+
+  sendVoiceMessageRef.current = (transcript: string) => {
+    setVoiceNotice(null);
+    speech.setMicError(null);
+    if (busy) return;
+    if (pendingActive) {
+      const action = classifySpokenReplyDuringPreview(transcript);
+      if (action === 'confirm') {
+        handleConfirmationAction('yes', true);
+        return;
+      }
+      if (action === 'cancel') {
+        handleConfirmationAction('no', true);
+        return;
+      }
+      if (action === 'ignore_approval') {
+        const reminder = 'For safety, say "confirm order" to confirm, or "cancel" to cancel.';
+        setVoiceNotice(reminder);
+        speech.speak(reminder);
+        return;
+      }
+    }
+    lastInputWasVoiceRef.current = true;
+    clearError();
+    void sendMessage({ text: transcript });
+  };
 
   function handleSafeRetry() {
     // Safety rule: Retry ONLY reloads state and clears the error.
@@ -637,14 +695,106 @@ export function Chat({
               </div>
             )}
           </div>
-          <div className="border-t border-stone-200 bg-white p-3">
-            <Composer
-              disabled={busy}
-              onSend={(text) => {
-                clearError();
-                void sendMessage({ text });
-              }}
-            />
+          <div className="border-t border-stone-200 bg-white p-3 space-y-2">
+            {(speech.micError || voiceNotice || speech.listening || speech.interimTranscript) && (
+              <div
+                className={`text-xs rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 ${
+                  speech.micError
+                    ? 'bg-red-50 border border-red-200 text-red-700'
+                    : voiceNotice
+                      ? 'bg-amber-50 border border-amber-200 text-amber-800'
+                      : 'bg-orange-50 border border-orange-200 text-orange-800'
+                }`}
+              >
+                <span>
+                  {speech.micError ??
+                    voiceNotice ??
+                    (speech.interimTranscript
+                      ? `Listening: ${speech.interimTranscript}`
+                      : 'Listening… speak now.')}
+                </span>
+                {(speech.micError || voiceNotice) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      speech.setMicError(null);
+                      setVoiceNotice(null);
+                    }}
+                    className="shrink-0 text-[11px] font-medium underline"
+                  >
+                    Dismiss
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="flex items-center gap-2">
+              <div className="flex-1 min-w-0">
+                <Composer
+                  disabled={busy}
+                  onSend={(text) => {
+                    lastInputWasVoiceRef.current = false;
+                    setVoiceNotice(null);
+                    clearError();
+                    void sendMessage({ text });
+                  }}
+                />
+              </div>
+              {speech.speechInputSupported && (
+                <>
+                  <select
+                    aria-label="Voice language"
+                    value={speech.lang}
+                    disabled={busy || speech.listening}
+                    onChange={(e) => speech.setLang(e.target.value as 'en-IN' | 'hi-IN')}
+                    className="rounded-xl border border-stone-300 bg-white px-2 py-2.5 text-xs text-stone-700 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  >
+                    <option value="en-IN">EN-IN</option>
+                    <option value="hi-IN">HI-IN</option>
+                  </select>
+                  <button
+                    type="button"
+                    aria-label={speech.listening ? 'Stop listening' : 'Start voice input'}
+                    disabled={busy}
+                    onClick={() => {
+                      if (speech.listening) {
+                        speech.stopListening();
+                      } else {
+                        speech.startListening();
+                      }
+                    }}
+                    className={`rounded-xl px-3 py-2.5 text-xs font-medium border shrink-0 transition-colors disabled:opacity-50 ${
+                      speech.listening
+                        ? 'bg-red-600 text-white border-red-600'
+                        : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-50'
+                    }`}
+                  >
+                    {speech.listening ? 'Stop mic' : 'Mic'}
+                  </button>
+                </>
+              )}
+              {speech.speechOutputSupported && (
+                <button
+                  type="button"
+                  aria-label={
+                    speech.speaking
+                      ? 'Stop speaking'
+                      : speech.muted
+                        ? 'Unmute spoken replies'
+                        : 'Mute spoken replies'
+                  }
+                  onClick={() => {
+                    if (speech.speaking) {
+                      speech.stopSpeaking();
+                    } else {
+                      speech.toggleMute();
+                    }
+                  }}
+                  className="rounded-xl px-3 py-2.5 text-xs font-medium border border-stone-300 bg-white text-stone-700 hover:bg-stone-50 shrink-0"
+                >
+                  {speech.speaking ? 'Stop' : speech.muted ? 'Muted' : 'Mute'}
+                </button>
+              )}
+            </div>
           </div>
         </section>
 
