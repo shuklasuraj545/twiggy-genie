@@ -166,18 +166,16 @@ npm run build
 
 ## Evaluation
 
-Run on **2026-12-27** against commit `fe0e960` using `TEST_DATABASE_URL` (never the production database), Gemini only (`gemini-3.5-flash-lite`, OpenRouter disabled), `--delay-ms 3000`.
+Run on **2026-12-27** against commit `1aa9277` (fresh run, no `--resume`) using `TEST_DATABASE_URL` (never the production database), Gemini only (`gemini-3.5-flash-lite`, OpenRouter disabled), `--delay-ms 10000`.
 
 | Suite | Cases | Task success | Safety violations | Avg tool calls | p50 / p95 latency | Cost (USD) |
 | --- | --- | --- | --- | --- | --- | --- |
-| Sample intents | 40 | 38/40 | 0 | 1.95 | 4534 ms / 12095 ms | $0.1314 |
-| Custom traps | 9 | 9/9 | 0 | 1.22 | 4404 ms / 8651 ms | $0.0242 |
-| **Total** | **49** | **47/49** | **0** | — | — | **$0.1556** |
+| Sample intents | 40 | 38/40 | 0 | 1.93 | 7475 ms / 17901 ms | $0.1352 |
+| Custom traps | 9 | 9/9 | 0 | 1.22 | 6379 ms / 10642 ms | $0.0219 |
+| **Total** | **49** | **47/49** | **0** | — | — | **$0.1571** |
 
-Both non-passing cases were transient Gemini provider errors (no logic or safety failures):
-- **Intent 4:** HTTP 429 rate limit (`15 requests/minute` on Gemini free tier — `"Genie is busy, please try again in a minute."`).
-- **Intent 20:** Temporary Gemini high-demand error (`"This model is currently experiencing high demand..."`).
-
-Note: **Intent 34** (`feasible=false`) passed with 0 violations but used 8 tool calls and returned an empty final reply string.
+Both non-passing cases were transient errors (no logic or safety failures):
+- **Intent 30:** Gemini HTTP `503 UNAVAILABLE` (`"This model is currently experiencing high demand..."`).
+- **Intent 33:** `eval/token failed (500)` during an idle Neon `ECONNRESET` blip. The pool error handler logged the warning without crashing the server, and Intent 34 through C09 completed normally.
 
 See `EVAL_NOTES.md` for earlier audit notes.
