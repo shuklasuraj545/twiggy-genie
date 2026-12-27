@@ -173,6 +173,19 @@ npm test
 npm run build
 ```
 
+## Tested with Claude Desktop (real MCP client)
+
+These screenshots show Twiggy Genie connected to Claude Desktop via `mcp-remote` (checked: no tokens, API keys, or database links appear in any image).
+
+1. **Menu lookup (`1-menu.png`):** Asking for restaurant `R001` loads the menu table for **Chaat Hub 1 (R001)** in Bengaluru (dish IDs, prices, ratings, spice 0–5, ETA, Jain column), flags allergens on Rava Upma (gluten and tree nuts), and reports 7 hidden items.
+   ![Claude Desktop menu lookup for R001](docs/claude-desktop/1-menu.png)
+
+2. **Order preview before confirmation (`2-preview.png`):** Asking for something spicy under 300 with no peanuts returns an unplaced preview for **1 × Mysore Masala Dosa (Regular)** from **Sweet Corner 85** (spice 4/5, ₹272, ETA ~21 minutes, address `12, MG Road, Bengaluru 560001`), includes address and peanut cross-contact notes plus preview expiry, and asks for `"yes"` before placing.
+   ![Claude Desktop order preview before confirmation](docs/claude-desktop/2-preview.png)
+
+3. **Order placed after `"yes"` (`3-placed.png`):** After replying `"yes"`, Claude Desktop places the order and shows the confirmation summary (item, restaurant, total ₹272, delivery address, ETA ~21 minutes, Order ID) and notes it can track the order or cancel it while in `placed` or `accepted`.
+   ![Claude Desktop order placed confirmation](docs/claude-desktop/3-placed.png)
+
 ## Evaluation
 
 Run on **2026-12-27** against commit `5dcb4e1` (fresh run, no `--resume`) using `TEST_DATABASE_URL` (never the production database), Gemini only (`gemini-3.5-flash-lite`, OpenRouter disabled), `--delay-ms 10000`.
