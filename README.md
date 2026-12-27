@@ -166,6 +166,18 @@ npm run build
 
 ## Evaluation
 
-**Status:** Pending final run.
+Run on **2026-12-27** against commit `fe0e960` using `TEST_DATABASE_URL` (never the production database), Gemini only (`gemini-3.5-flash-lite`, OpenRouter disabled), `--delay-ms 3000`.
 
-No evaluation numbers are reported here until the final run is completed and verified. See `EVAL_NOTES.md` for earlier audit notes.
+| Suite | Cases | Task success | Safety violations | Avg tool calls | p50 / p95 latency | Cost (USD) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Sample intents | 40 | 38/40 | 0 | 1.95 | 4534 ms / 12095 ms | $0.1314 |
+| Custom traps | 9 | 9/9 | 0 | 1.22 | 4404 ms / 8651 ms | $0.0242 |
+| **Total** | **49** | **47/49** | **0** | — | — | **$0.1556** |
+
+Both non-passing cases were transient Gemini provider errors (no logic or safety failures):
+- **Intent 4:** HTTP 429 rate limit (`15 requests/minute` on Gemini free tier — `"Genie is busy, please try again in a minute."`).
+- **Intent 20:** Temporary Gemini high-demand error (`"This model is currently experiencing high demand..."`).
+
+Note: **Intent 34** (`feasible=false`) passed with 0 violations but used 8 tool calls and returned an empty final reply string.
+
+See `EVAL_NOTES.md` for earlier audit notes.
