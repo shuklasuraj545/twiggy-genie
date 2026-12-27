@@ -112,6 +112,7 @@ export function Chat({
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [lastHeard, setLastHeard] = useState<string | null>(null);
   const actionInFlightRef = useRef(false);
   const lastInputWasVoiceRef = useRef(false);
   const sendVoiceMessageRef = useRef<(transcript: string) => void>(() => {});
@@ -364,6 +365,7 @@ export function Chat({
   sendVoiceMessageRef.current = (transcript: string) => {
     setVoiceNotice(null);
     speech.setMicError(null);
+    setLastHeard(transcript);
     if (busy) return;
 
     // ALWAYS block spoken casual approvals ("yes", "ok", "haan", etc.),
@@ -728,7 +730,7 @@ export function Chat({
             )}
           </div>
           <div className="border-t border-stone-200 bg-white p-3 space-y-2">
-            {(speech.micError || voiceNotice || speech.listening || speech.transcribing) && (
+            {(speech.micError || voiceNotice || lastHeard || speech.listening || speech.transcribing) && (
               <div
                 className={`text-xs rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 ${
                   speech.micError
@@ -739,18 +741,26 @@ export function Chat({
                 }`}
               >
                 <span>
+                  {lastHeard && !speech.listening && !speech.transcribing && (
+                    <span className="font-medium mr-1.5">
+                      I heard: &ldquo;{lastHeard}&rdquo;{speech.micError || voiceNotice ? ' — ' : ''}
+                    </span>
+                  )}
                   {speech.micError ??
                     voiceNotice ??
                     (speech.transcribing
                       ? 'Transcribing…'
-                      : `Listening… (${speech.recordingSeconds}s / 30s) — click "Stop & send" or pause 2s`)}
+                      : speech.listening
+                        ? `Listening… (${speech.recordingSeconds}s / 10s) — click "Stop & send" or pause 2s`
+                        : '')}
                 </span>
-                {(speech.micError || voiceNotice) && (
+                {(speech.micError || voiceNotice || (lastHeard && !speech.listening && !speech.transcribing)) && (
                   <button
                     type="button"
                     onClick={() => {
                       speech.setMicError(null);
                       setVoiceNotice(null);
+                      setLastHeard(null);
                     }}
                     className="shrink-0 text-[11px] font-medium underline"
                   >

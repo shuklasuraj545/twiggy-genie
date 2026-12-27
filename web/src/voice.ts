@@ -23,8 +23,9 @@ const OTHER_APPROVAL_PHRASES = new Set([
 export function normalizeVoiceTranscript(text: string): string {
   return text
     .trim()
-    .replace(/^[.,!?;:\s]+|[.,!?;:\s]+$/g, '')
+    .replace(/[.,!?;:"'()[\]{}]+/g, ' ')
     .replace(/\s+/g, ' ')
+    .trim()
     .toLowerCase();
 }
 
@@ -173,10 +174,34 @@ export function getFullSessionTranscript(state: SpeechSessionState): string {
 }
 
 export const VOICE_SILENCE_STOP_MS = 2000;
-export const NOISE_CALIBRATION_MS = 400;
-export const MIN_SPEECH_RMS = 0.025;
-export const NOISE_MARGIN_RMS = 0.02;
-export const NOISE_MULTIPLIER = 2.2;
+export const VOICE_MAX_RECORDING_MS = 10_000;
+export const NOISE_CALIBRATION_MS = 300;
+export const MIN_SPEECH_RMS = 0.03;
+export const NOISE_MARGIN_RMS = 0.025;
+export const NOISE_MULTIPLIER = 2.1;
+export const VOICE_BAND_MIN_HZ = 300;
+export const VOICE_BAND_MAX_HZ = 3400;
+
+export function computeVoiceBandLevel(
+  freqData: Uint8Array,
+  sampleRate: number,
+  fftSize: number,
+): number {
+  if (freqData.length === 0 || sampleRate <= 0 || fftSize <= 0) return 0;
+  const hzPerBin = sampleRate / fftSize;
+  const minBin = Math.max(0, Math.floor(VOICE_BAND_MIN_HZ / hzPerBin));
+  const maxBin = Math.min(freqData.length - 1, Math.ceil(VOICE_BAND_MAX_HZ / hzPerBin));
+  if (maxBin < minBin) return 0;
+
+  let sumSq = 0;
+  let count = 0;
+  for (let i = minBin; i <= maxBin; i++) {
+    const norm = (freqData[i] ?? 0) / 255;
+    sumSq += norm * norm;
+    count += 1;
+  }
+  return count > 0 ? Math.sqrt(sumSq / count) : 0;
+}
 
 export interface AdaptiveSilenceState {
   startedAtMs: number;
@@ -208,34 +233,55 @@ export function getSpeechThreshold(noiseFloor: number): number {
 
 export function stepAdaptiveSilence(
   state: AdaptiveSilenceState,
-  rms: number,
+  level: number,
   nowMs: number,
   silenceStopMs: number = VOICE_SILENCE_STOP_MS,
 ): { next: AdaptiveSilenceState; shouldStop: boolean; threshold: number } {
+  const sample = Math.max(0, level);
+
   if (!state.calibrated) {
-    const noiseSamples = [...state.noiseSamples, Math.max(0, rms)];
+    const noiseSamples = [...state.noiseSamples, sample];
+    // Use the lower quartile / minimum during initial calibration so speech
+    // starting immediately after clicking Mic never inflates the noise floor.
+    const sorted = [...noiseSamples].sort((a, b) => a - b);
+    const qIdx = Math.floor((sorted.length - 1) * 0.25);
+    const noiseFloor = sorted[qIdx] ?? 0;
     const elapsed = nowMs - state.startedAtMs;
-    const noiseFloor =
-      noiseSamples.reduce((sum, s) => sum + s, 0) / Math.max(1, noiseSamples.length);
     const calibrated = elapsed >= NOISE_CALIBRATION_MS;
     const threshold = getSpeechThreshold(noiseFloor);
+
+    // If the user starts speaking right away, mark hadSpeech immediately.
+    const isImmediateSpeech = sample > Math.max(threshold, 0.12);
     return {
       next: {
         ...state,
         noiseSamples,
         noiseFloor,
         calibrated,
+        hadSpeech: state.hadSpeech || isImmediateSpeech,
+        lastSpeechAtMs: isImmediateSpeech ? nowMs : state.lastSpeechAtMs,
       },
       shouldStop: false,
       threshold,
     };
   }
 
-  const threshold = getSpeechThreshold(state.noiseFloor);
-  if (rms > threshold) {
+  // Keep adapting the noise floor continuously:
+  // - drop quickly when quieter
+  // - rise slowly when steady background noise (tap water / traffic) persists
+  let nextNoiseFloor = state.noiseFloor;
+  if (sample < state.noiseFloor) {
+    nextNoiseFloor = state.noiseFloor * 0.7 + sample * 0.3;
+  } else {
+    nextNoiseFloor = state.noiseFloor * 0.94 + sample * 0.06;
+  }
+
+  const threshold = getSpeechThreshold(nextNoiseFloor);
+  if (sample > threshold) {
     return {
       next: {
         ...state,
+        noiseFloor: nextNoiseFloor,
         hadSpeech: true,
         lastSpeechAtMs: nowMs,
       },
@@ -247,7 +293,10 @@ export function stepAdaptiveSilence(
   // Never auto-stop before the user has started speaking.
   const shouldStop = state.hadSpeech && nowMs - state.lastSpeechAtMs >= silenceStopMs;
   return {
-    next: state,
+    next: {
+      ...state,
+      noiseFloor: nextNoiseFloor,
+    },
     shouldStop,
     threshold,
   };

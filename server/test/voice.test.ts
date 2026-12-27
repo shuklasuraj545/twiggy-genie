@@ -1,10 +1,12 @@
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  VOICE_MAX_RECORDING_MS,
   VOICE_SILENCE_STOP_MS,
   classifySpokenReplyDuringPreview,
   cleanTextForSpeech,
   commitSpeechSegment,
+  computeVoiceBandLevel,
   createAdaptiveSilenceState,
   createSpeechSessionState,
   getFullSessionTranscript,
@@ -28,10 +30,12 @@ describe('hands-free voice confirmation and speech formatting', () => {
     expect(classifySpokenReplyDuringPreview('confirm the order')).toBe('confirm');
     expect(classifySpokenReplyDuringPreview('yes confirm the order')).toBe('confirm');
     expect(classifySpokenReplyDuringPreview('Yes confirm the order.')).toBe('confirm');
+    expect(classifySpokenReplyDuringPreview('YES, confirm the order!')).toBe('confirm');
 
-    // Negations must NEVER confirm
+    // Negations and loose/similar phrases must NEVER confirm
     expect(classifySpokenReplyDuringPreview("don't confirm the order")).toBe('other');
     expect(classifySpokenReplyDuringPreview('do not confirm order')).toBe('other');
+    expect(classifySpokenReplyDuringPreview('confirm my order')).toBe('other');
 
     expect(classifySpokenReplyDuringPreview('cancel')).toBe('cancel');
     expect(classifySpokenReplyDuringPreview('Cancel!')).toBe('cancel');
@@ -164,6 +168,31 @@ describe('hands-free voice confirmation and speech formatting', () => {
     // 2.0s of fan-level sound triggers auto-stop
     const silenceDone = stepAdaptiveSilence(shortPause.next, fanNoise, 13_000);
     expect(silenceDone.shouldStop).toBe(true);
+  });
+
+  it('caps recording at 10s, ignores out-of-band noise, and handles immediate speech without raising noise floor', () => {
+    expect(VOICE_MAX_RECORDING_MS).toBe(10_000);
+
+    // Out-of-band rumble/hiss (below 300Hz or above 3400Hz) must yield near-zero voice band level
+    const bins = new Uint8Array(256); // sampleRate 48000, fftSize 512 -> ~93.75Hz/bin
+    bins[0] = 255; // ~0Hz rumble
+    bins[1] = 255; // ~94Hz rumble
+    bins[2] = 255; // ~188Hz rumble
+    bins[120] = 255; // ~11250Hz hiss
+    expect(computeVoiceBandLevel(bins, 48_000, 512)).toBe(0);
+
+    // Voice-band energy (around 1kHz, bin ~11) IS measured
+    bins[11] = 200;
+    expect(computeVoiceBandLevel(bins, 48_000, 512)).toBeGreaterThan(0.05);
+
+    // Immediate speech during calibration must NOT inflate noise floor
+    let state = createAdaptiveSilenceState(0);
+    state = stepAdaptiveSilence(state, 0.02, 100).next; // quiet sample
+    state = stepAdaptiveSilence(state, 0.28, 200).next; // immediate loud speech!
+    state = stepAdaptiveSilence(state, 0.25, 300).next; // continued speech
+    expect(state.calibrated).toBe(true);
+    expect(state.hadSpeech).toBe(true);
+    expect(state.noiseFloor).toBeLessThan(0.05);
   });
 });
 

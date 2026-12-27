@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { transcribeAudioApi } from '../api';
 import {
+  VOICE_MAX_RECORDING_MS,
   VOICE_SILENCE_STOP_MS,
+  computeVoiceBandLevel,
   createAdaptiveSilenceState,
   stepAdaptiveSilence,
   type AdaptiveSilenceState,
@@ -9,7 +11,7 @@ import {
 
 export type SpeechLang = 'en-IN' | 'hi-IN';
 
-const MAX_RECORDING_MS = 30_000;
+const MAX_RECORDING_MS = VOICE_MAX_RECORDING_MS;
 const LEVEL_CHECK_INTERVAL_MS = 100;
 
 function pickSupportedAudioMimeType(): string {
@@ -171,7 +173,13 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
 
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          noiseSuppression: true,
+          echoCancellation: true,
+          autoGainControl: true,
+        },
+      });
     } catch (err) {
       const name = err instanceof Error ? err.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
@@ -262,30 +270,33 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
         });
     };
 
-    // Set up lightweight Web Audio RMS monitor for 3s silence auto-stop.
+    // Set up Web Audio voice-frequency (300-3400 Hz) adaptive silence monitor.
     try {
       const ctx = new AudioContext();
       audioCtxRef.current = ctx;
       const source = ctx.createMediaStreamSource(stream);
+      const highPass = ctx.createBiquadFilter();
+      highPass.type = 'highpass';
+      highPass.frequency.value = 300;
+      const lowPass = ctx.createBiquadFilter();
+      lowPass.type = 'lowpass';
+      lowPass.frequency.value = 3400;
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 512;
-      source.connect(analyser);
-      const samples = new Uint8Array(analyser.fftSize);
+      source.connect(highPass);
+      highPass.connect(lowPass);
+      lowPass.connect(analyser);
+      const freqBins = new Uint8Array(analyser.frequencyBinCount);
 
       monitorTimerRef.current = window.setInterval(() => {
-        analyser.getByteTimeDomainData(samples);
-        let sumSq = 0;
-        for (let i = 0; i < samples.length; i++) {
-          const norm = ((samples[i] ?? 128) - 128) / 128;
-          sumSq += norm * norm;
-        }
-        const rms = Math.sqrt(sumSq / samples.length);
+        analyser.getByteFrequencyData(freqBins);
+        const level = computeVoiceBandLevel(freqBins, ctx.sampleRate, analyser.fftSize);
         const t = Date.now();
         setRecordingSeconds(Math.floor((t - startedAtRef.current) / 1000));
 
         const { next, shouldStop } = stepAdaptiveSilence(
           silenceStateRef.current,
-          rms,
+          level,
           t,
           VOICE_SILENCE_STOP_MS,
         );
@@ -297,7 +308,7 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
       }, LEVEL_CHECK_INTERVAL_MS);
     } catch {
       // If AudioContext is unavailable, user can still click Mic again to stop & send,
-      // and maxTimerRef caps recording at 30 seconds.
+      // and maxTimerRef caps recording at 10 seconds.
       hadSpeechRef.current = true;
     }
 
