@@ -25,6 +25,13 @@ describe('hands-free voice confirmation and speech formatting', () => {
     expect(classifySpokenReplyDuringPreview('confirm order')).toBe('confirm');
     expect(classifySpokenReplyDuringPreview('Confirm order.')).toBe('confirm');
     expect(classifySpokenReplyDuringPreview('CONFIRM ORDER!')).toBe('confirm');
+    expect(classifySpokenReplyDuringPreview('confirm the order')).toBe('confirm');
+    expect(classifySpokenReplyDuringPreview('yes confirm the order')).toBe('confirm');
+    expect(classifySpokenReplyDuringPreview('Yes confirm the order.')).toBe('confirm');
+
+    // Negations must NEVER confirm
+    expect(classifySpokenReplyDuringPreview("don't confirm the order")).toBe('other');
+    expect(classifySpokenReplyDuringPreview('do not confirm order')).toBe('other');
 
     expect(classifySpokenReplyDuringPreview('cancel')).toBe('cancel');
     expect(classifySpokenReplyDuringPreview('Cancel!')).toBe('cancel');

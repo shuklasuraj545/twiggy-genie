@@ -206,17 +206,26 @@ export function Chat({
       actionInFlightRef.current = false;
       void refresh();
       void refreshOrders();
-      void syncPendingConfirmation().then((latestPending) => {
-        if (!lastInputWasVoiceRef.current) return;
+      void syncPendingConfirmation().then(async (latestPending) => {
         const replyText = message.parts
           .filter(isTextUIPart)
           .map((p) => p.text)
           .join('')
           .trim();
-        if (!replyText) return;
-        const hasPending = latestPending !== null;
-        const isHighValue = latestPending?.required_approvals === 2;
-        const stepNumber = latestPending ? latestPending.approvals + 1 : undefined;
+        let resolvedPending = latestPending;
+        if (
+          !resolvedPending &&
+          /order preview|step\s+2\s+of\s+2/i.test(replyText)
+        ) {
+          // Server onFinish writes awaiting_confirmation_id right as the stream ends;
+          // retry once briefly so Confirm/Cancel buttons appear reliably.
+          await new Promise((r) => window.setTimeout(r, 450));
+          resolvedPending = await syncPendingConfirmation();
+        }
+        if (!lastInputWasVoiceRef.current || !replyText) return;
+        const hasPending = resolvedPending !== null;
+        const isHighValue = resolvedPending?.required_approvals === 2;
+        const stepNumber = resolvedPending ? resolvedPending.approvals + 1 : undefined;
         speech.speak(
           cleanTextForSpeech(replyText, {
             hasPendingPreview: hasPending,
@@ -361,7 +370,7 @@ export function Chat({
     // even if the page does not yet know a preview is waiting.
     const action = classifySpokenReplyDuringPreview(transcript);
     if (action === 'ignore_approval') {
-      const reminder = 'For safety, say "confirm order" to confirm an order, or "cancel" to cancel.';
+      const reminder = 'To place the order, say "confirm order".';
       setVoiceNotice(reminder);
       speech.speak(reminder);
       return;
@@ -385,6 +394,22 @@ export function Chat({
         speech.speak(msg);
       }
       return;
+    }
+    if (pendingActive) {
+      // Unclear spoken message while a preview is waiting: remind clearly what to say.
+      const wordCount = transcript.trim().split(/\s+/).filter(Boolean).length;
+      const isShortUnclear =
+        wordCount <= 2 &&
+        !/\d/.test(transcript) &&
+        !/\b(?:swap|change|more|less|other|option|spicy|mild|compare|menu|cart)\b/i.test(
+          transcript,
+        );
+      if (isShortUnclear) {
+        const reminder = 'To place the order, say "confirm order".';
+        setVoiceNotice(reminder);
+        speech.speak(reminder);
+        return;
+      }
     }
 
     lastInputWasVoiceRef.current = true;
@@ -648,6 +673,9 @@ export function Chat({
                                     : 'Final confirmation required.'}
                                 </p>
                               )}
+                              <p className="text-xs text-stone-600">
+                                Type &ldquo;yes&rdquo;, click Confirm, or say &ldquo;confirm order&rdquo;.
+                              </p>
                               <div className="flex flex-wrap gap-2">
                                 <button
                                   type="button"

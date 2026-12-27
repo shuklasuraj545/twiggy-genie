@@ -30,9 +30,15 @@ export function normalizeVoiceTranscript(text: string): string {
 
 export type SpokenPreviewAction = 'confirm' | 'cancel' | 'ignore_approval' | 'other';
 
+const SPOKEN_CONFIRM_PHRASES = new Set([
+  'confirm order',
+  'confirm the order',
+  'yes confirm the order',
+]);
+
 export function classifySpokenReplyDuringPreview(transcript: string): SpokenPreviewAction {
   const normalized = normalizeVoiceTranscript(transcript);
-  if (normalized === 'confirm order') {
+  if (SPOKEN_CONFIRM_PHRASES.has(normalized)) {
     return 'confirm';
   }
   if (normalized === 'cancel') {
