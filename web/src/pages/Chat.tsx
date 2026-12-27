@@ -370,23 +370,37 @@ export function Chat({
     setVoiceNotice(null);
     speech.setMicError(null);
     if (busy) return;
-    if (pendingActive) {
-      const action = classifySpokenReplyDuringPreview(transcript);
-      if (action === 'confirm') {
-        handleConfirmationAction('yes', true);
-        return;
-      }
-      if (action === 'cancel') {
-        handleConfirmationAction('no', true);
-        return;
-      }
-      if (action === 'ignore_approval') {
-        const reminder = 'For safety, say "confirm order" to confirm, or "cancel" to cancel.';
-        setVoiceNotice(reminder);
-        speech.speak(reminder);
-        return;
-      }
+
+    // ALWAYS block spoken casual approvals ("yes", "ok", "haan", etc.),
+    // even if the page does not yet know a preview is waiting.
+    const action = classifySpokenReplyDuringPreview(transcript);
+    if (action === 'ignore_approval') {
+      const reminder = 'For safety, say "confirm order" to confirm an order, or "cancel" to cancel.';
+      setVoiceNotice(reminder);
+      speech.speak(reminder);
+      return;
     }
+    if (action === 'confirm') {
+      if (pendingActive) {
+        handleConfirmationAction('yes', true);
+      } else {
+        const msg = 'There is no order preview waiting to confirm right now.';
+        setVoiceNotice(msg);
+        speech.speak(msg);
+      }
+      return;
+    }
+    if (action === 'cancel') {
+      if (pendingActive) {
+        handleConfirmationAction('no', true);
+      } else {
+        const msg = 'There is no order preview waiting to cancel right now.';
+        setVoiceNotice(msg);
+        speech.speak(msg);
+      }
+      return;
+    }
+
     lastInputWasVoiceRef.current = true;
     clearError();
     void sendMessage({ text: transcript });
@@ -757,11 +771,11 @@ export function Chat({
                   </select>
                   <button
                     type="button"
-                    aria-label={speech.listening ? 'Stop listening' : 'Start voice input'}
+                    aria-label={speech.listening ? 'Send voice message now' : 'Start voice input'}
                     disabled={busy}
                     onClick={() => {
                       if (speech.listening) {
-                        speech.stopListening();
+                        speech.finishAndSend();
                       } else {
                         speech.startListening();
                       }
@@ -772,7 +786,7 @@ export function Chat({
                         : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-50'
                     }`}
                   >
-                    {speech.listening ? 'Stop mic' : 'Mic'}
+                    {speech.listening ? 'Send now' : 'Mic'}
                   </button>
                 </>
               )}

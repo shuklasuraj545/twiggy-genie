@@ -10,7 +10,7 @@ import {
 
 export type SpeechLang = 'en-IN' | 'hi-IN';
 
-const SILENCE_SEND_DELAY_MS = 2500;
+const SILENCE_SEND_DELAY_MS = 3500;
 
 interface BrowserSpeechAlternative {
   transcript: string;
@@ -129,6 +129,8 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
     setInterimTranscript('');
     if (fullText) {
       onFinalRef.current(fullText);
+    } else {
+      setMicError('Nothing was heard. Please tap Mic and try again.');
     }
   }, [clearSilenceTimer, teardownRecognition]);
 
@@ -255,11 +257,8 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
 
       setListening(false);
       if (!sentRef.current && !fatalErrorRef.current) {
-        const fullText = getFullSessionTranscript(sessionStateRef.current);
-        if (fullText) {
-          finishAndSend();
-          return;
-        }
+        finishAndSend();
+        return;
       }
       setInterimTranscript('');
     };
@@ -325,6 +324,7 @@ export function useSpeech(onFinalTranscript: (transcript: string) => void) {
     setMicError,
     startListening,
     stopListening,
+    finishAndSend,
     speak,
     stopSpeaking,
     toggleMute,

@@ -100,5 +100,13 @@ describe('hands-free voice confirmation and speech formatting', () => {
 
     // During a preview, a full dish sentence must NOT confirm
     expect(classifySpokenReplyDuringPreview(getFullSessionTranscript(state))).toBe('other');
+
+    // Empty session returns empty string so UI shows "Nothing was heard"
+    expect(getFullSessionTranscript(createSpeechSessionState())).toBe('');
+
+    // Spoken approvals are classified as ignore_approval unconditionally (even without preview state)
+    expect(classifySpokenReplyDuringPreview('yes')).toBe('ignore_approval');
+    expect(classifySpokenReplyDuringPreview('okay sure')).toBe('other');
+    expect(classifySpokenReplyDuringPreview('confirm order')).toBe('confirm');
   });
 });
